@@ -172,13 +172,21 @@ python scripts/collect_pose_dataset.py --output data/labeled/pose_eval.jsonl
 # 只标常见动作，可指定列表
 python scripts/collect_pose_dataset.py --actions raise_right,raise_left,touch_head
 
-# 校验数据集，再用真实标注重算 P/R/F1
+# 校验数据集，再用真实标注重算 P/R/F1（同时输出单帧规则与生产链路两种口径）
 python scripts/collect_pose_dataset.py --validate data/labeled/pose_eval.jsonl
 python tests/evaluate_recognition.py --dataset data/labeled/pose_eval.jsonl
+
+# 只看与训练一致的生产链路口径（稳定帧确认 + 拍手防伪 + 帧号去重）
+python tests/evaluate_recognition.py --dataset data/labeled/pose_eval.jsonl --mode tracker
 ```
 
 每条样本保存 33 个姿态关键点、可选 21 点手部关键点、人工标签和当时模型预测，
 `data/labeled/` 已加入 `.gitignore`，不会把儿童姿态数据提交到仓库。
+
+评估默认输出两种口径：**单帧规则口径**衡量规则本身，**生产链路口径**走
+`ActionTracker`（连续 3 帧确认、拍手骤降防伪、同帧只消费一次），与训练实际路径一致；
+内置样本是彼此独立的姿态，不跑生产链路口径。报告还包含置信度阈值扫描表，
+用于判断是否可以通过收紧置信度阈值来降低误报（内置样本上 0.50 最优）。
 
 ### 3. 模型文件说明
 
@@ -379,6 +387,15 @@ PDI（提示依赖指数）= Σpᵢ / (4N)，独立完成率 = 独立完成任�
 
 ## 更新日志
 
+- **v3.7**（2026-11）：评估口径对齐生产链路
+  - `tests/evaluate_recognition.py` 新增生产链路口径：走 `ActionTracker`
+    （连续 3 帧确认、拍手骤降防伪、同帧去重），与训练实际识别路径一致；
+    内置独立姿态样本自动跳过该口径，避免产生误导性指标
+  - 新增置信度阈值扫描与最佳 F1 阈值分析，明细 CSV 增加每帧置信度；
+    内置样本结论：0.50 最优，收紧阈值无法消除高置信度规则冲突误报
+  - 新增 `tests/test_evaluate_recognition.py`（4/4 通过），覆盖时间戳解析、
+    帧去重、稳定帧确认与阈值扫描
+  - 家长端「档案与设置 → 账号」新增修改密码入口，改密后跳回登录页
 - **v3.6**（2026-11）：真实标注数据闭环
   - 新增 `scripts/collect_pose_dataset.py`：摄像头姿态采样与人工标注工具，
     支持动作切换、负样本、自动采样、数据集校验，保存 33 点姿态与可选 21 点手部关键点
