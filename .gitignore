@@ -61,6 +61,9 @@ build/
 *.spec
 星伴AI.exe
 
+# ===== 开发期本地启动/同步脚本（仅本地保留，不入库）=====
+*.bat
+
 # ===== 早期原型/旧报告（已从仓库移除，本地保留备查）=====
 vision/pose_camera.py
 vision/raise_hand.py

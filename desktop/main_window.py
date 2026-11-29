@@ -22,7 +22,7 @@ import urllib.request
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+    QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -101,7 +101,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("星伴AI · 训练")
-        self.resize(560, 800)
+        self.resize(640, 860)
+        self.setMinimumSize(560, 720)
         self._plan = []                 # 推荐方案 [{task_id,name,kind,reason,rate}]
         self._last_status = None
         self._plan_start_time = None
@@ -111,21 +112,51 @@ class MainWindow(QMainWindow):
         central = QWidget()
         central.setObjectName("central")
         root = QVBoxLayout(central)
-        root.setSpacing(16)
-        root.setContentsMargins(24, 22, 24, 24)
+        root.setSpacing(14)
+        root.setContentsMargins(22, 20, 22, 22)
 
-        # ---------- 标题 ----------
+        # ---------- 顶部品牌条 ----------
+        header = QFrame()
+        header.setObjectName("header")
+        header.setFixedHeight(76)
+        head_row = QHBoxLayout(header)
+        head_row.setContentsMargins(22, 8, 20, 8)
+        logo = QLabel("星")
+        logo.setObjectName("logo")
+        logo.setFixedSize(48, 48)
+        logo.setAlignment(Qt.AlignCenter)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
         title = QLabel("星伴AI · 儿童训练")
         title.setObjectName("title")
-        title.setAlignment(Qt.AlignCenter)
+        subtitle = QLabel("跟着小星一起，每天进步一点点")
+        subtitle.setObjectName("subtitle")
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        head_row.addWidget(logo)
+        head_row.addSpacing(12)
+        head_row.addLayout(title_box, 1)
 
-        # ---------- AI 识别监控（骨架画面 + 实时状态）----------
-        monitor_title = QLabel("AI 识别监控（骨架 / 动作 / 进度）")
-        monitor_title.setObjectName("section")
-        self.video_label = QLabel("摄像头画面（点「开始」后显示，含骨架）")
+        # ---------- AI 识别监控卡片 ----------
+        monitor_card = QFrame()
+        monitor_card.setObjectName("card")
+        card_row = QVBoxLayout(monitor_card)
+        card_row.setContentsMargins(16, 14, 16, 16)
+        card_row.setSpacing(10)
+
+        monitor_head = QLabel("AI 识别监控")
+        monitor_head.setObjectName("section")
+        monitor_hint = QLabel("骨架 / 动作 / 进度")
+        monitor_hint.setObjectName("hint")
+        head_line = QHBoxLayout()
+        head_line.addWidget(monitor_head)
+        head_line.addStretch(1)
+        head_line.addWidget(monitor_hint)
+
+        self.video_label = QLabel("摄像头画面（点「开始训练」后显示）")
         self.video_label.setObjectName("video")
         self.video_label.setAlignment(Qt.AlignCenter)
-        self.video_label.setFixedHeight(280)
+        self.video_label.setFixedHeight(300)
         self.video_timer = QTimer(self)
         self.video_timer.setInterval(250)
         self.video_timer.timeout.connect(self._update_video)
@@ -137,11 +168,23 @@ class MainWindow(QMainWindow):
         self.progress_label = QLabel("任务进度：0/0 轮")
         self.progress_label.setObjectName("progress")
 
-        # ---------- 今日训练计划 ----------
+        card_row.addLayout(head_line)
+        card_row.addWidget(self.video_label)
+        card_row.addWidget(self.monitor_label)
+        card_row.addWidget(self.progress_label)
+
+        # ---------- 今日训练计划卡片 ----------
+        plan_card = QFrame()
+        plan_card.setObjectName("card")
+        plan_box = QVBoxLayout(plan_card)
+        plan_box.setContentsMargins(16, 14, 16, 16)
+        plan_box.setSpacing(8)
         plan_title = QLabel("今日训练计划（自动推荐）")
         plan_title.setObjectName("section")
         self.plan_list = QListWidget()
         self.plan_list.setObjectName("planList")
+        plan_box.addWidget(plan_title)
+        plan_box.addWidget(self.plan_list, 1)
 
         # ---------- 状态 ----------
         self.status_label = QLabel("正在加载训练计划…")
@@ -162,13 +205,9 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.start_btn, 1)
         btn_row.addWidget(self.stop_btn, 1)
 
-        root.addWidget(title)
-        root.addWidget(monitor_title)
-        root.addWidget(self.video_label)
-        root.addWidget(self.monitor_label)
-        root.addWidget(self.progress_label)
-        root.addWidget(plan_title)
-        root.addWidget(self.plan_list, 1)
+        root.addWidget(header)
+        root.addWidget(monitor_card)
+        root.addWidget(plan_card, 1)
         root.addWidget(self.status_label)
         root.addLayout(btn_row)
         self.setCentralWidget(central)
@@ -183,39 +222,72 @@ class MainWindow(QMainWindow):
     # ---------- 主题 ----------
     def _apply_theme(self):
         self.setStyleSheet("""
-            QWidget { font-family: "SimSun", "宋体"; }
-            #central { background: #f4f6fb; }
-            #title { font-size: 28px; font-weight: 800; color: #2b2f3e; letter-spacing: 1px; }
-            #section { font-size: 16px; font-weight: 700; color: #4a5168; }
+            QWidget { font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif; }
+            #central {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #eaf1ff, stop:0.5 #f3f0ff, stop:1 #eefaf6);
+            }
+            #header {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #4c6ef5, stop:0.55 #6b5ce7, stop:1 #9b5de5);
+                border-radius: 20px;
+            }
+            #logo {
+                background: rgba(255,255,255,55); border-radius: 14px;
+                color: #fff; font-size: 24px; font-weight: 800;
+            }
+            #title { font-size: 24px; font-weight: 800; color: #fff; }
+            #subtitle { font-size: 12px; color: #e9e6ff; }
+            #card {
+                background: #fff; border-radius: 20px;
+                border: 1px solid #e8ecf7;
+            }
+            #section { font-size: 16px; font-weight: 800; color: #303a57; }
+            #hint { font-size: 12px; color: #9aa3ba; }
             #video {
-                background: #14161f; color: #7a8199; font-size: 15px;
-                border-radius: 18px; border: 1px solid #e6e9f5;
+                background: #111827; color: #8b95ad; font-size: 14px;
+                border-radius: 14px; padding: 6px;
+            }
+            #monitor {
+                font-size: 14px; color: #1f5fbf; font-weight: 700;
+                background: #eef5ff; border-radius: 10px; padding: 9px 12px;
+            }
+            #progress {
+                font-size: 14px; color: #6c4bc4; font-weight: 700;
+                background: #f3eeff; border-radius: 10px; padding: 9px 12px;
             }
             #planList {
-                font-size: 19px; border: none; background: #fff;
-                border-radius: 16px; padding: 8px;
+                font-size: 16px; border: none; background: transparent;
+                padding: 0 2px;
             }
-            #planList::item { padding: 10px 14px; border-radius: 10px; margin: 3px 0; }
-            #video { background: #e8eef7; color: #7b8aa0; }
-            #monitor, #progress {
-                font-size: 15px; color: #0b63ce; font-weight: 700;
-                background: #eef5fe; border-radius: 10px; padding: 8px 12px;
+            #planList::item {
+                background: #f6f8fd; color: #3c4460;
+                border-radius: 12px; padding: 11px 14px; margin: 3px 0;
             }
-            #status { font-size: 16px; color: #5b6480; }
+            #planList::item:selected { background: #e8efff; color: #2457bd; }
+            #status { font-size: 14px; color: #6b7391; }
             #startBtn {
-                font-size: 24px; font-weight: 700; padding: 18px; border-radius: 16px;
+                font-size: 21px; font-weight: 800; padding: 16px; border-radius: 16px;
                 color: #fff; border: none;
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #5b7cfa, stop:1 #8b5cf6);
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #4c6ef5, stop:1 #7c5cfa);
             }
-            #startBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #6a89ff, stop:1 #9a6cff); }
-            #startBtn:disabled { background: #c9cfdd; }
+            #startBtn:hover {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #5c7cff, stop:1 #8b6bff);
+            }
+            #startBtn:disabled { background: #c6ccdb; color: #f4f6fb; }
             #stopBtn {
-                font-size: 24px; font-weight: 700; padding: 18px; border-radius: 16px;
+                font-size: 21px; font-weight: 800; padding: 16px; border-radius: 16px;
                 color: #fff; border: none;
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff7a7a, stop:1 #f56c6c);
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #ff8a8a, stop:1 #ee6c9a);
             }
-            #stopBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff8c8c, stop:1 #ff6f6f); }
-            #stopBtn:disabled { background: #c9cfdd; }
+            #stopBtn:hover {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #ff9b9b, stop:1 #f47eaa);
+            }
+            #stopBtn:disabled { background: #c6ccdb; color: #f4f6fb; }
         """)
 
     # ---------- 推荐方案 ----------
@@ -224,7 +296,7 @@ class MainWindow(QMainWindow):
             data = http_get("/api/plan")
         except Exception:
             self.plan_list.clear()
-            self.plan_list.addItem("连不上后端，请先双击「启动训练系统.bat」")
+            self.plan_list.addItem("连不上后端，请先在电脑端点「星伴AI」启动器打开训练系统")
             self.status_label.setText("后端未启动")
             return
         self._plan = data.get("plan") or []
@@ -363,9 +435,9 @@ class MainWindow(QMainWindow):
             return
         # 缩放目标用固定高度，宽度取布局分配值（不低于 320），
         # 保证 pixmap 尺寸恒定 ≤ 框体，不会形成"放大循环"
-        w = max(self.video_label.width(), 320)
+        w = max(self.video_label.width() - 12, 320)
         self.video_label.setPixmap(pix.scaled(
-            w, 280, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            w, 288, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     # ---------- 结果弹窗 ----------
     def _show_result(self):

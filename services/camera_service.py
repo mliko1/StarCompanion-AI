@@ -221,15 +221,17 @@ class CameraService:
             return frame
         h, w = frame.shape[:2]
         needed = {i for pair in POSE_CONNECTIONS_DISPLAY for i in pair}
+        needed.add(0)  # 鼻尖单独画一个点，不用三角线连双肩
         pts = {}
         for i, lm in enumerate(lms):
             if i in needed and point_reliable(lm):
                 pts[i] = draw_pos(lm, w, h)
-        # 只画精简身体骨架：不画面部/手指，避免大屏上线条过密
+        # 只画精简身体骨架：不画面部三角形/手指，避免大屏上线条过密
         for a, b in POSE_CONNECTIONS_DISPLAY:
             if a in pts and b in pts:
                 cv2.line(frame, pts[a], pts[b], (210, 160, 70), 3, cv2.LINE_AA)
-        # 关键点只画参与连线的点，圆点略缩小
+        # 脸上不画任何连线（原来的鼻尖→双肩三角形会遮挡五官）；
+        # 鼻尖只保留一个小圆点，用于判断孩子朝向。
         for (x, y) in pts.values():
             cv2.circle(frame, (x, y), 5, (60, 130, 230), -1, cv2.LINE_AA)
             cv2.circle(frame, (x, y), 2, (255, 255, 255), -1, cv2.LINE_AA)
