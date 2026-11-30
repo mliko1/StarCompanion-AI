@@ -63,7 +63,7 @@ def test_review_feedback_uses_personal_profile(monkeypatch=None):
     p.record("amplitude_scale", 1.0)
     monkeypatch = {
         "list_personal_profiles": lambda **kw: [],
-        "sync_personal_profile_from_logic": lambda prof: calls.update(prof=prof),
+        "sync_personal_profile_from_logic": lambda prof, db=None: calls.update(prof=prof),
     }
     old_list, old_sync = reports_api.crud.list_personal_profiles, \
         reports_api.crud.sync_personal_profile_from_logic

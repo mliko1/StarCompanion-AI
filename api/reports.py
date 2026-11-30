@@ -80,13 +80,17 @@ class ReviewRequest(BaseModel):
     note: str | None = None
 
 
-def _apply_review_to_profile(vision_record_id, req):
-    """人工复核回流个体化档案：只首次复核生效，避免重复提交反复改阈值。"""
+def _apply_review_to_profile(vision_record_id, req, db=None):  # noqa: C901
+    """人工复核回流个体化档案：只首次复核生效，避免重复提交反复改阈值。
+
+    传 db 时复用外层事务（不自行关闭）；独立调用时自建会话。
+    """
     from database import models
     from core.personalization import (PersonalProfile, PROFILE_PARAMS,
                                       effective_params)
 
-    db = report_session_local()
+    own = db is None
+    db = db or report_session_local()
     try:
         if (db.query(models.ManualReview)
                 .filter_by(vision_record_id=vision_record_id).count() != 1):
@@ -99,7 +103,8 @@ def _apply_review_to_profile(vision_record_id, req):
             return None
         child_id, task_id = s.child_id, s.task_id
     finally:
-        db.close()
+        if own:
+            db.close()
 
     profile = PersonalProfile(child_id, task_id)
     for row in crud.list_personal_profiles(child_id=child_id, task_id=task_id):
@@ -124,33 +129,39 @@ def _apply_review_to_profile(vision_record_id, req):
     sample = 1.0 if req.is_correct else round(max(0.4, min(1.0, current * 0.85)), 3)
     profile.record("amplitude_scale", sample,
                    reviewed=True, correct=bool(req.is_correct))
-    crud.sync_personal_profile_from_logic(profile)
+    crud.sync_personal_profile_from_logic(profile, db=db)
     return sample
 
 
 @router.post("/review")
 def review(req: ReviewRequest):
-    r = crud.add_manual_review(req.vision_record_id, req.reviewer,
-                               req.is_correct, req.corrected_result, req.note)
+    """单次事务写入：复核记录 + 个体化回流 + 不确定会话确认。
+
+    原来三段各自开会话提交，中途失败会留下"复核已记、状态没改"的不一致快照；
+    现在统一在一个 Session 里，任一步失败整体回滚。
+    """
+    from database import models
+
+    db = report_session_local()
     try:
-        _apply_review_to_profile(req.vision_record_id, req)
-    except Exception as e:
-        print(f"[review] 个体化回流失败: {e}")
-    # 复核回写（P1-11）：把对应不确定会话标记为已确认，统计不再当作待确认
-    try:
-        from database.db import SessionLocal
-        from database import models
-        db = SessionLocal()
+        r = crud.add_manual_review(
+            req.vision_record_id, req.reviewer, req.is_correct,
+            req.corrected_result, req.note, db=db)
         try:
-            vr = db.get(models.VisionRecord, req.vision_record_id)
-            if vr and vr.session_id:
-                s = db.get(models.TrainingSession, vr.session_id)
-                if s and s.status == "uncertain":
-                    s.status = "confirmed"
-                    s.completed = bool(req.is_correct)
-                    db.commit()
-        finally:
-            db.close()
+            _apply_review_to_profile(req.vision_record_id, req, db=db)
+        except Exception as e:
+            print(f"[review] 个体化回流失败: {e}")
+
+        vr = db.get(models.VisionRecord, req.vision_record_id)
+        if vr and vr.session_id:
+            s = db.get(models.TrainingSession, vr.session_id)
+            if s and s.status == "uncertain":
+                s.status = "confirmed"
+                s.completed = bool(req.is_correct)
+        db.commit()
+        return {"ok": True, "id": r.id}
     except Exception:
-        pass
-    return {"ok": True, "id": r.id}
+        db.rollback()
+        raise
+    finally:
+        db.close()

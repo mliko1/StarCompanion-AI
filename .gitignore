@@ -7,6 +7,9 @@ env/
 
 # ===== 数据库（含用户/训练数据，不入库）=====
 data/xingban.db
+data/xingban.db-shm
+data/xingban.db-wal
+data/backups/
 data/*.bak
 data/*.old
 data/sequence_logs/

@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""报告统计服务：聚合训练数据，计算 PDI/独立完成率/趋势/建议。"""
+"""报告统计服务：聚合训练数据，计算 PDI/独立完成率/趋势/建议。
+
+统计口径统一在 SQL 层 GROUP BY 完成，不再把整张 training_session
+加载进 Python 再逐行聚合；场景名用 LEFT JOIN 一次取出，避免 N+1。
+"""
+
+from sqlalchemy import and_, case, func
 
 from core import decision as dec
 from core.plan import build_plan
@@ -8,46 +14,67 @@ from database.db import SessionLocal
 
 
 def dashboard_stats(child_id=None):
-    """首页仪表盘 + 报告页所需的全部统计（一次查询，可按儿童过滤）。"""
+    """首页仪表盘 + 报告页统计：SQL 聚合 + LEFT JOIN，可按儿童过滤。"""
     db = SessionLocal()
     try:
-        q = db.query(models.TrainingSession)
+        S = models.TrainingSession
+        q = db.query(S)
         if child_id is not None:
-            q = q.filter(models.TrainingSession.child_id == child_id)
-        sessions = q.all()
-        total = len(sessions)
-        completed = sum(1 for s in sessions if s.completed)
+            q = q.filter(S.child_id == child_id)
+
+        # 1) 总体：一次 GROUP BY 汇总，不再把整表读入 Python
+        agg = q.with_entities(
+            func.count(S.id).label("total"),
+            func.sum(case((S.completed.is_(True), 1), else_=0)).label("completed"),
+            func.sum(case((S.valid.is_(True), 1), else_=0)).label("n_valid"),
+            func.sum(case((S.valid.is_(True) & (S.uncertainty_count > 0), 1),
+                          else_=0)).label("unc"),
+            func.sum(case((S.valid.is_(True) & S.completed.is_(True) &
+                           (S.prompt_level == 0), 1), else_=0)).label("indep"),
+        ).one()
+        total = int(agg.total or 0)
+        completed = int(agg.completed or 0)
+        n_valid = int(agg.n_valid or 0)
         completion_rate = round(completed / total, 3) if total else 0.0
+        unc_ratio = round((agg.unc or 0) / n_valid, 3) if n_valid else 0.0
 
-        valid_sessions = [s for s in sessions if s.valid]
-        n_valid = len(valid_sessions)
-        pdi = round(dec.compute_pdi([s.prompt_level for s in valid_sessions]), 3)
-        indep_rate = round(dec.independent_rate(
-            _as_decision_rows(valid_sessions)), 3)
-        unc_count = sum(1 for s in valid_sessions if s.uncertainty_count > 0)
-        unc_ratio = round(unc_count / n_valid, 3) if n_valid else 0.0
-
+        # 2) 提示等级分布（有效会话）
         dist = [0] * 5
-        for s in valid_sessions:
-            if s.prompt_level is not None:
-                dist[s.prompt_level] += 1
+        for level, n in (q.filter(S.valid.is_(True))
+                           .with_entities(S.prompt_level, func.count(S.id))
+                           .group_by(S.prompt_level).all()):
+            if level is not None and 0 <= level < 5:
+                dist[level] = n
+        pdi_sum = sum(level * n for level, n in enumerate(dist))
+        pdi = round(pdi_sum / (4 * n_valid), 3) if n_valid else 0.0
+        indep_rate = round((agg.indep or 0) / n_valid, 3) if n_valid else 0.0
 
-        scene_map = {}
-        by_day = {}
-        for s in sessions:
-            scene = s.scene.name if s.scene else "未标注"
-            d = scene_map.setdefault(scene, {"count": 0, "done": 0})
-            d["count"] += 1
-            d["done"] += 1 if s.completed else 0
+        # 3) 场景 / 按日分布：LEFT JOIN 一次取场景名，避免逐行懒加载 N+1
+        done_expr = case((S.completed.is_(True), 1), else_=0)
+        scene_rows = (
+            db.query(func.coalesce(models.SceneInfo.name, "未标注"),
+                     func.count(S.id), func.sum(done_expr))
+            .select_from(S)
+            .outerjoin(models.SceneInfo, S.scene_id == models.SceneInfo.id)
+            .group_by(models.SceneInfo.name))
+        if child_id is not None:
+            scene_rows = scene_rows.filter(S.child_id == child_id)
+        scene_map = {name: {"count": int(n), "done": int(d or 0)}
+                     for name, n, d in scene_rows.all()}
 
-            day = s.created_at.strftime("%Y-%m-%d") if s.created_at else "未知"
-            dd = by_day.setdefault(day, {"count": 0, "done": 0})
-            dd["count"] += 1
-            dd["done"] += 1 if s.completed else 0
+        day_expr = func.strftime("%Y-%m-%d", S.created_at)
+        day_rows = (q.with_entities(day_expr, func.count(S.id),
+                                    func.sum(done_expr)).group_by(day_expr))
+        by_day = {day or "未知": {"count": int(n), "done": int(d or 0)}
+                  for day, n, d in day_rows.all()}
 
-        trend = dec.trend_of([1 if s.completed else 0 for s in sessions])
-        suggestions = dec.suggest(_as_decision_rows(valid_sessions),
-                                  uncertainty_ratio=unc_ratio, trend=trend)
+        # 4) 趋势与建议：只取完成标记/提示等级两列，决策函数仍是纯逻辑
+        history = [1 if c else 0 for (c,) in
+                   q.order_by(S.start_time).with_entities(S.completed).all()]
+        trend = dec.trend_of(history)
+        suggestions = dec.suggest_with_stats(
+            n_valid, pdi, indep_rate, completion_rate,
+            uncertainty_ratio=unc_ratio, trend=trend)
 
         return {
             "total": total,

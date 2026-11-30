@@ -12,6 +12,8 @@
 原则：练得越差的越优先练，已经会的少练、不重复无效训练。
 """
 
+from sqlalchemy import case, func
+
 from database import models
 from database.db import SessionLocal
 
@@ -23,21 +25,15 @@ def build_plan(child_id=None, limit=5):
         tasks = (db.query(models.TrainingTask)
                  .filter(models.TrainingTask.type == "action").all())
 
-        # 2. 该儿童的训练记录
-        q = db.query(models.TrainingSession)
+        # 2+3. 按任务 SQL 聚合完成情况（不再把全部会话读入内存）
+        S = models.TrainingSession
+        q = db.query(S.task_id, func.count(S.id).label("tries"),
+                     func.sum(case((S.completed.is_(True), 1), else_=0))
+                     .label("done")).filter(S.task_id.isnot(None))
         if child_id is not None:
-            q = q.filter(models.TrainingSession.child_id == child_id)
-        sessions = q.all()
-
-        # 3. 按任务统计完成情况
-        stats = {}
-        for s in sessions:
-            if s.task_id is None:
-                continue
-            st = stats.setdefault(s.task_id, {"tries": 0, "done": 0})
-            st["tries"] += 1
-            if s.completed:
-                st["done"] += 1
+            q = q.filter(S.child_id == child_id)
+        stats = {tid: {"tries": int(tries), "done": int(done or 0)}
+                 for tid, tries, done in q.group_by(S.task_id).all()}
 
         need_improve, consolidate, mastered = [], [], []
         practiced_ids = set()

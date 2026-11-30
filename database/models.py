@@ -25,6 +25,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -69,6 +70,9 @@ class ChildInfo(Base):
 class TrainingTask(Base):
     """训练任务定义（动作类 action / 生活技能类 skill）。"""
     __tablename__ = "task_definition"
+    __table_args__ = (
+        CheckConstraint("type IN ('action','skill')", name="ck_task_type"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     task_id = Column(String(64), nullable=False, unique=True)
@@ -88,6 +92,10 @@ class TrainingTask(Base):
 class TaskStep(Base):
     """训练任务步骤（生活技能类任务的分解步骤）。"""
     __tablename__ = "task_step"
+    __table_args__ = (
+        UniqueConstraint("task_id", "step_order", name="uq_task_step_order"),
+        Index("ix_task_step_task", "task_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     task_id = Column(Integer, ForeignKey("task_definition.id"), nullable=False)
@@ -112,6 +120,9 @@ class SceneInfo(Base):
 class ModelVersion(Base):
     """模型版本信息（用于不同版本识别效果对比）。"""
     __tablename__ = "model_version"
+    __table_args__ = (
+        UniqueConstraint("name", "version", name="uq_model_version_name_version"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(64), nullable=False)
@@ -126,6 +137,12 @@ class TrainingSession(Base):
     __table_args__ = (
         CheckConstraint("prompt_level >= 0 AND prompt_level <= 4",
                         name="ck_prompt_level"),
+        CheckConstraint("status IN ('running','paused','done','aborted',"
+                        "'uncertain','confirmed')", name="ck_session_status"),
+        Index("ix_session_child_start", "child_id", "start_time"),
+        Index("ix_session_task", "task_id"),
+        Index("ix_session_start", "start_time"),
+        Index("ix_session_status", "status"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -151,6 +168,9 @@ class TrainingSession(Base):
 class ActionRecord(Base):
     """步骤事件记录（训练过程中逐步骤的动作/步骤判定结果）。"""
     __tablename__ = "step_event"
+    __table_args__ = (
+        Index("ix_step_event_session", "session_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     session_id = Column(Integer, ForeignKey("training_session.id"), nullable=False)
@@ -168,6 +188,7 @@ class PromptRecord(Base):
     __table_args__ = (
         CheckConstraint("prompt_level >= 0 AND prompt_level <= 4",
                         name="ck_prompt_level"),
+        Index("ix_prompt_record_session", "session_id"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -180,6 +201,10 @@ class PromptRecord(Base):
 class VisionRecord(Base):
     """视觉识别结果（AI 原始结果，不被人工修正覆盖）。"""
     __tablename__ = "vision_result"
+    __table_args__ = (
+        Index("ix_vision_session", "session_id"),
+        Index("ix_vision_uncertain", "uncertainty"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     session_id = Column(Integer, ForeignKey("training_session.id"))
@@ -195,6 +220,9 @@ class VisionRecord(Base):
 class ManualReview(Base):
     """人工确认记录（与 AI 结果分开，只新增、不覆盖原始结果）。"""
     __tablename__ = "manual_review"
+    __table_args__ = (
+        Index("ix_review_vision", "vision_record_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     vision_record_id = Column(Integer, ForeignKey("vision_result.id"), nullable=False)
@@ -208,6 +236,9 @@ class ManualReview(Base):
 class Recommendation(Base):
     """分析结果记录（规则决策引擎输出的辅助建议，可追溯）。"""
     __tablename__ = "analysis_result"
+    __table_args__ = (
+        Index("ix_analysis_session", "session_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     session_id = Column(Integer, ForeignKey("training_session.id"))
@@ -231,6 +262,9 @@ class PersonalProfile(Base):
     __table_args__ = (
         UniqueConstraint("child_id", "task_id", "param_key",
                          name="uq_personal_profile_param"),
+        Index("ix_profile_child_task", "child_id", "task_id"),
+        CheckConstraint("status IN ('pending','building','stable')",
+                        name="ck_profile_status"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -254,6 +288,8 @@ class TrainingReport(Base):
     __tablename__ = "training_report"
     __table_args__ = (
         UniqueConstraint("session_id", name="uq_training_report_session"),
+        Index("ix_report_child_date", "child_id", "report_date"),
+        Index("ix_report_date", "report_date"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)

@@ -222,18 +222,24 @@ def list_vision_records(limit=100, pending_only=False):
 
 
 def add_manual_review(vision_record_id, reviewer="家长", is_correct=True,
-                      corrected_result=None, note=None):
-    db = SessionLocal()
+                      corrected_result=None, note=None, db=None):
+    """新增人工确认。传 db 时不自行提交/关闭，供调用方放在同一事务里。"""
+    own = db is None
+    db = db or SessionLocal()
     try:
         r = models.ManualReview(
             vision_record_id=vision_record_id, reviewer=reviewer,
             is_correct=is_correct, corrected_result=corrected_result, note=note)
         db.add(r)
-        db.commit()
-        db.refresh(r)
+        if own:
+            db.commit()
+            db.refresh(r)
+        else:
+            db.flush()  # 取到 id，但提交交给外层事务
         return r
     finally:
-        db.close()
+        if own:
+            db.close()
 
 
 def list_manual_reviews(limit=100):
@@ -334,13 +340,15 @@ def list_personal_profiles(child_id=None, task_id=None):
         db.close()
 
 
-def sync_personal_profile_from_logic(profile):
+def sync_personal_profile_from_logic(profile, db=None):
     """把纯逻辑 PersonalProfile 对象同步入库。
 
     profile.task_id 约定为 task_definition.id（Integer），由调用方完成转换；
     每个参数的 status/confidence 由 profile 实时计算后回填。
+    传 db 时不自行提交/关闭，供调用方放在同一事务里。
     """
-    db = SessionLocal()
+    own = db is None
+    db = db or SessionLocal()
     try:
         for param_key, slot in profile._params.items():
             row = (db.query(models.PersonalProfile)
@@ -357,6 +365,8 @@ def sync_personal_profile_from_logic(profile):
             row.reviews = list(slot["reviews"])
             row.status = profile.status(param_key)
             row.confidence = profile.confidence(param_key)
-        db.commit()
+        if own:
+            db.commit()
     finally:
-        db.close()
+        if own:
+            db.close()

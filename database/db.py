@@ -10,7 +10,7 @@
 import datetime
 import os
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,6 +23,54 @@ engine = create_engine(
 )
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 Base = declarative_base()
+
+
+@event.listens_for(engine, "connect")
+def _sqlite_pragmas(dbapi_conn, _record):
+    """每条连接都启用外键；WAL 提升并发读写，busy_timeout 避免瞬时锁冲突。
+
+    SQLAlchemy 默认不打开 SQLite 外键，模型里的 ForeignKey 只是元数据，
+    必须在此显式开启；否则删除父表会留下孤儿记录。
+    """
+    cur = dbapi_conn.cursor()
+    cur.execute("PRAGMA foreign_keys=ON")
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA busy_timeout=5000")
+    cur.close()
+
+
+# 已有数据库不会因 create_all 自动补索引；启动时用 IF NOT EXISTS 迁移补齐。
+# 这里同时覆盖唯一约束对应的唯一索引，保证旧库也具备防重复能力。
+INDEX_DDL = (
+    "CREATE INDEX IF NOT EXISTS ix_session_child_start "
+    "ON training_session(child_id, start_time)",
+    "CREATE INDEX IF NOT EXISTS ix_session_task ON training_session(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_session_start ON training_session(start_time)",
+    "CREATE INDEX IF NOT EXISTS ix_session_status ON training_session(status)",
+    "CREATE INDEX IF NOT EXISTS ix_step_event_session ON step_event(session_id)",
+    "CREATE INDEX IF NOT EXISTS ix_prompt_record_session ON prompt_record(session_id)",
+    "CREATE INDEX IF NOT EXISTS ix_vision_session ON vision_result(session_id)",
+    "CREATE INDEX IF NOT EXISTS ix_vision_uncertain ON vision_result(uncertainty)",
+    "CREATE INDEX IF NOT EXISTS ix_review_vision ON manual_review(vision_record_id)",
+    "CREATE INDEX IF NOT EXISTS ix_analysis_session ON analysis_result(session_id)",
+    "CREATE INDEX IF NOT EXISTS ix_task_step_task ON task_step(task_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_step_order "
+    "ON task_step(task_id, step_order)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_model_version_name_version "
+    "ON model_version(name, version)",
+    "CREATE INDEX IF NOT EXISTS ix_profile_child_task "
+    "ON personal_profile(child_id, task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_report_child_date "
+    "ON training_report(child_id, report_date)",
+    "CREATE INDEX IF NOT EXISTS ix_report_date ON training_report(report_date)",
+)
+
+
+def _ensure_indexes():
+    """幂等迁移：为旧库补建索引/唯一索引，新库同样安全。"""
+    with engine.begin() as conn:
+        for ddl in INDEX_DDL:
+            conn.execute(text(ddl))
 
 
 def get_db():
@@ -40,6 +88,7 @@ def init_db():
     from database import seed     # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _ensure_indexes()
     _cleanup_stale_sessions()
     seed.seed_all()
 
