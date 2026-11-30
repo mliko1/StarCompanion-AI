@@ -15,6 +15,7 @@
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -153,7 +154,7 @@ class MainWindow(QMainWindow):
         head_line.addStretch(1)
         head_line.addWidget(monitor_hint)
 
-        self.video_label = QLabel("摄像头画面（点「开始训练」后显示）")
+        self.video_label = QLabel("摄像头启动中…")
         self.video_label.setObjectName("video")
         self.video_label.setAlignment(Qt.AlignCenter)
         self.video_label.setFixedHeight(300)
@@ -218,6 +219,14 @@ class MainWindow(QMainWindow):
 
         self.load_plan()
         self._sync_backend_state()
+        # 打开大屏/儿童端即自动启用摄像头，不必先在训练端点「开始训练」
+        threading.Thread(target=self._auto_start_camera, daemon=True).start()
+
+    def _auto_start_camera(self):
+        try:
+            http_post("/api/camera/start", {}, timeout=20)
+        except Exception:
+            pass
 
     # ---------- 主题 ----------
     def _apply_theme(self):

@@ -17,7 +17,7 @@
         <img v-if="cameraRunning" :src="streamUrl" class="video" alt="摄像头实时画面" />
         <div v-else class="video placeholder">
           <div class="ph-icon">摄像头</div>
-          <p>摄像头未启动，请先在训练页开始训练</p>
+          <p>{{ cameraError ? cameraError : '摄像头启动中，请稍候…' }}</p>
         </div>
         <div v-if="status && status.state !== 'idle'" class="video-overlay">
           <div class="overlay-top">
@@ -107,6 +107,7 @@ const stateText = computed(() => ({
   running: '训练中', paused: '已暂停', done: '已完成', aborted: '已结束', idle: '空闲',
 }[state.value] || state.value))
 const cameraRunning = computed(() => status.value && status.value.camera && status.value.camera.running)
+const cameraError = ref('')
 const planPercent = computed(() => {
   const s = status.value
   if (!s || !s.plan_mode || !s.plan_total) return 0
@@ -151,8 +152,15 @@ function closeWindow() { window.close() }
 async function ensureCamera() {
   try {
     const s = await api.cameraStatus()
-    if (!s.data.running) await api.startCamera()
-  } catch (e) { console.warn(e) }
+    if (s.data.running) { cameraError.value = ''; return }
+    const r = await api.startCamera()
+    if (r.data && r.data.ok === false) cameraError.value = r.data.msg || '摄像头启动失败'
+    else cameraError.value = ''
+    await refresh()
+  } catch (e) {
+    console.warn(e)
+    cameraError.value = '摄像头启动失败，请检查设备连接'
+  }
 }
 
 function onFsChange() { isFullscreen.value = !!document.fullscreenElement }

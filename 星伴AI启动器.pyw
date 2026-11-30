@@ -146,6 +146,7 @@ class Launcher(tk.Tk):
         self.resizable(False, False)
         self.configure(bg="#f3f7fc")
         self.proc = None
+        self._pending_url = None   # 后端就绪后要打开的页面
         self._build()
 
     def _build(self):
@@ -177,10 +178,13 @@ class Launcher(tk.Tk):
         self.status.config(text=text, fg=color)
         self.update_idletasks()
 
-    def start_system(self):
+    def start_system(self, open_url=None):
+        # open_url：后端就绪后直接打开的页面；默认首页，大屏按钮传大屏地址
+        self._pending_url = open_url or BACKEND_URL
         if is_ready():
-            self._set("系统已经在运行，正在打开浏览器…", "#2e9e6b")
-            webbrowser.open(BACKEND_URL)
+            self._set("系统已经在运行，正在打开…", "#2e9e6b")
+            webbrowser.open(self._pending_url)
+            self._pending_url = None
             return
         if not PY or not os.path.exists(PY):
             self._set("找不到 Python 运行环境，请确认 .venv 与 exe 在同一目录", "#a12d2d")
@@ -199,8 +203,10 @@ class Launcher(tk.Tk):
     def _wait_ready(self):
         for _ in range(60):
             if is_ready():
-                self.after(0, lambda: self._set("启动成功！浏览器已打开", "#2e9e6b"))
-                webbrowser.open(BACKEND_URL)
+                target = self._pending_url or BACKEND_URL
+                self._pending_url = None
+                self.after(0, lambda: self._set("启动成功！已打开页面", "#2e9e6b"))
+                webbrowser.open(target)
                 return
             if self.proc and self.proc.poll() is not None:
                 self.after(0, lambda: self._set("启动失败，请查看 README 排错", "#a12d2d"))
@@ -209,11 +215,13 @@ class Launcher(tk.Tk):
         self.after(0, lambda: self._set("启动超时，请检查杀毒软件是否拦截", "#a12d2d"))
 
     def open_screen(self):
-        if not is_ready():
-            self._set("请先点「打开训练系统」", "#a06a1f")
+        # 后端没启动也直接拉起，不再要求先点「打开训练系统」
+        target = BACKEND_URL + "/#/training-screen"
+        if is_ready():
+            webbrowser.open(target)
+            self._set("已打开训练大屏", "#2e9e6b")
             return
-        webbrowser.open(BACKEND_URL + "/#/training-screen")
-        self._set("已打开训练大屏", "#2e9e6b")
+        self.start_system(open_url=target)
 
     def stop_system(self):
         if self.proc and self.proc.poll() is None:
