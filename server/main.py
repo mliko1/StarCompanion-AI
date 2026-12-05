@@ -9,11 +9,12 @@
 
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from api import camera as camera_api
+from api import owner_of
 from api import reports as reports_api
 from api import training as training_api
 from database import crud
@@ -57,15 +58,17 @@ def list_scenes():
 
 
 @app.get("/api/children")
-def list_children():
-    return {"children": [_child_to_dict(c) for c in crud.list_children()]}
+def list_children(x_user: str | None = Header(default=None)):
+    return {"children": [_child_to_dict(c)
+                         for c in crud.list_children(owner_of(x_user))]}
 
 
 @app.get("/api/plan")
-def get_plan(child_id: int | None = None):
-    """个性化训练方案推荐（基于该儿童历史完成情况）。"""
+def get_plan(child_id: int | None = None,
+             x_user: str | None = Header(default=None)):
+    """个性化训练方案推荐（基于该账号下儿童的历史完成情况）。"""
     from core.plan import build_plan
-    return build_plan(child_id)
+    return build_plan(child_id, owner_of(x_user))
 
 
 # ---------- 注册子路由 ----------

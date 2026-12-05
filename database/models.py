@@ -42,6 +42,7 @@ class ChildInfo(Base):
     __tablename__ = "child_profile"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    owner = Column(String(64), default="demo", index=True)  # 所属账号
     nickname = Column(String(64), nullable=False, unique=True)
     birth_year = Column(Integer)
     gender = Column(String(8))
@@ -114,6 +115,7 @@ class TrainingSession(Base):
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    owner = Column(String(64), default="demo", index=True)  # 所属账号
     session_code = Column(String(64), nullable=False, unique=True)
     child_id = Column(Integer, ForeignKey("child_profile.id"))
     task_id = Column(Integer, ForeignKey("task_definition.id"))

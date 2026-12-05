@@ -80,8 +80,13 @@ def seed_models():
 def seed_child():
     db = SessionLocal()
     try:
-        if db.query(models.ChildInfo).count() == 0:
-            db.add(models.ChildInfo(nickname="默认儿童"))
+        if not db.query(models.ChildInfo).filter_by(owner="demo").first():
+            existing = db.query(models.ChildInfo).filter_by(
+                nickname="默认儿童").first()
+            if existing:
+                existing.owner = "demo"
+            else:
+                db.add(models.ChildInfo(nickname="默认儿童", owner="demo"))
             db.commit()
             return 1
         return 0

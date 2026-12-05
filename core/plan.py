@@ -16,17 +16,24 @@ from database import models
 from database.db import SessionLocal
 
 
-def build_plan(child_id=None, limit=5):
+def build_plan(child_id=None, owner="demo", limit=5):
     db = SessionLocal()
     try:
         # 1. 所有动作类任务
         tasks = (db.query(models.TrainingTask)
                  .filter(models.TrainingTask.type == "action").all())
 
-        # 2. 该儿童的训练记录
+        # 2. 该账号（或指定儿童）的训练记录
+        if child_id is None:
+            child = (db.query(models.ChildInfo)
+                     .filter(models.ChildInfo.owner == owner).first())
+            if child:
+                child_id = child.id
         q = db.query(models.TrainingSession)
         if child_id is not None:
             q = q.filter(models.TrainingSession.child_id == child_id)
+        else:
+            q = q.filter(models.TrainingSession.owner == owner)
         sessions = q.all()
 
         # 3. 按任务统计完成情况

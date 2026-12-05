@@ -14,11 +14,14 @@
           <template #default="{ row }">{{ (row.timestamp || '').replace('T', ' ').slice(0, 19) }}</template>
         </el-table-column>
         <el-table-column prop="model" label="模型" width="120" />
+        <el-table-column label="识别内容" min-width="200">
+          <template #default="{ row }">{{ resultText(row.raw_result) }}</template>
+        </el-table-column>
         <el-table-column label="不确定原因" min-width="160">
           <template #default="{ row }">{{ row.uncertainty_reason || '-' }}</template>
         </el-table-column>
         <el-table-column label="置信度" width="90">
-          <template #default="{ row }">{{ row.confidence != null ? row.confidence.toFixed(2) : '-' }}</template>
+          <template #default="{ row }">{{ row.confidence != null ? Number(row.confidence).toFixed(2) : '-' }}</template>
         </el-table-column>
         <el-table-column label="操作" width="200">
           <template #default="{ row }">
@@ -34,9 +37,19 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import api from '../api'
 
 const records = ref([])
+
+function resultText(raw) {
+  if (!raw) return '-'
+  const acts = (raw.detected_actions || []).join('、')
+  if (raw.detected) return `识别到：${raw.task || acts || '目标动作'}`
+  if (raw.step_name) return `步骤：${raw.step_name}`
+  if (raw.interaction) return `交互状态：${raw.interaction}`
+  return acts ? `识别到其他动作：${acts}` : '未识别到有效结果'
+}
 
 async function load() {
   const r = await api.vision(true)

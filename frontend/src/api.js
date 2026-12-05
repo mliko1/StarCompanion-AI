@@ -2,6 +2,13 @@ import axios from 'axios'
 
 const http = axios.create({ baseURL: '', timeout: 10000 })
 
+// 带上当前登录账号，后端据此隔离各自的数据（演示版账号体系）
+http.interceptors.request.use((config) => {
+  const user = localStorage.getItem('xb_session')
+  if (user) config.headers['X-User'] = user
+  return config
+})
+
 export default {
   // 基础
   status: () => http.get('/api/status'),
@@ -14,6 +21,7 @@ export default {
   pauseTraining: () => http.post('/api/training/pause'),
   resumeTraining: () => http.post('/api/training/resume'),
   stopTraining: () => http.post('/api/training/stop'),
+  setPrompt: (payload) => http.post('/api/training/prompt', payload),
   trainingStatus: () => http.get('/api/training/status'),
   // 摄像头
   cameraStatus: () => http.get('/api/camera/status'),

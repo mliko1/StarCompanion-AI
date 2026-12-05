@@ -42,7 +42,8 @@
       <ul class="tips">
         <li>电脑运行后端后，手机/平板在同一 Wi-Fi 下，用浏览器打开「电脑局域网 IP:8000」访问。</li>
         <li>电脑局域网 IP 可在命令行输入 <code>ipconfig</code> 查看「IPv4 地址」。</li>
-        <li>数据保存在本机 <code>data/xingban.db</code>，多设备共享同一份数据。</li>
+        <li>各账号的训练记录、档案与人工确认相互隔离，切换账号不会看到其他账号的数据。</li>
+        <li>数据保存在本机 <code>data/xingban.db</code>，同一账号可多设备共享。</li>
         <li>AI 识别结果仅作辅助参考，不能替代专业康复人员判断。</li>
       </ul>
     </el-card>

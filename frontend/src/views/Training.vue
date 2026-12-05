@@ -65,11 +65,31 @@
       <template v-if="status && state !== 'idle'">
         <p>训练状态：<el-tag :type="stateType">{{ stateText }}</el-tag></p>
 
+        <!-- 提示功能：当前等级 + 实时提示语 + 家长手动调整 -->
+        <div v-if="state === 'running' || state === 'paused'"
+             class="prompt-box" :class="'lv' + (status.prompt_level || 0)">
+          <div class="prompt-head">
+            <span class="prompt-title">
+              当前提示：{{ status.prompt_label || promptLabels[status.prompt_level || 0] }}
+            </span>
+            <span class="prompt-count">已提示 {{ status.prompt_count || 0 }} 次</span>
+          </div>
+          <div class="prompt-text">{{ status.prompt_message || '等待训练开始' }}</div>
+          <div class="prompt-actions">
+            <el-button v-for="(label, i) in promptLabels" :key="i" size="small" round
+                       :type="(status.prompt_level || 0) === i ? 'primary' : ''"
+                       @click="changePrompt(i)">{{ label }}</el-button>
+          </div>
+        </div>
+
         <!-- 动作类任务 -->
         <template v-if="status.task_type !== 'skill'">
           <p v-if="status.target_action">目标动作：{{ status.target_action }}</p>
           <p>当前识别：{{ status.current_action || '无' }}
             <el-tag v-if="status.detected_now" type="success" size="small">已命中</el-tag>
+          </p>
+          <p v-if="isInstantTarget">
+            识别进度：<b>{{ status.instant_count || 0 }} / {{ status.instant_required || 3 }}</b> 次
           </p>
         </template>
 
@@ -95,6 +115,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import api from '../api'
 
 const tasks = ref([])
@@ -110,6 +131,7 @@ const KIND_TYPE = { strengthen: 'danger', consolidate: 'warning', new: 'primary'
 function kindText(k) { return KIND_TEXT[k] || k }
 function kindType(k) { return KIND_TYPE[k] || 'info' }
 const promptLabels = ['独立完成', '视觉提示', '语音提示', '动作示范', '家长协助']
+const INSTANT_ACTIONS = ['clap', 'clap_overhead', 'wave_left', 'wave_right', 'wave_both']
 const streamUrl = '/api/camera/stream'
 
 const STEP_MAP = {
@@ -122,6 +144,8 @@ const actionTasks = computed(() => tasks.value.filter(t => t.type === 'action'))
 const skillTasks = computed(() => tasks.value.filter(t => t.type === 'skill'))
 const state = computed(() => status.value ? status.value.state : 'idle')
 const cameraRunning = computed(() => status.value && status.value.camera && status.value.camera.running)
+const isInstantTarget = computed(() =>
+  !!(status.value && INSTANT_ACTIONS.includes(status.value.target_action)))
 
 const stateMap = { idle: '空闲', running: '训练中', paused: '已暂停', done: '已完成', aborted: '已结束' }
 const stateText = computed(() => stateMap[state.value] || state.value)
@@ -158,6 +182,13 @@ async function start() {
 async function pause() { await api.pauseTraining(); refreshStatus() }
 async function resume() { await api.resumeTraining(); refreshStatus() }
 async function stop() { await api.stopTraining(); refreshStatus() }
+
+async function changePrompt(level) {
+  const r = await api.setPrompt({ level })
+  if (!r.data.ok) ElMessage.warning(r.data.msg || '调整失败')
+  else ElMessage.success(r.data.message || '提示等级已更新')
+  refreshStatus()
+}
 
 onMounted(async () => {
   await loadBase()
@@ -211,4 +242,20 @@ setInterval(refreshStatus, 2000)
   background: var(--primary-grad); color: #fff; font-weight: 600;
   box-shadow: 0 4px 12px rgba(11, 99, 206, 0.28);
 }
+.prompt-box {
+  margin: 12px 0 14px; padding: 14px 16px; border-radius: 12px;
+  background: #fffaf0; border: 1px solid #f4e3b8;
+}
+.prompt-box.lv0 { background: #f6f9fd; border-color: #e2eaf5; }
+.prompt-head {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 6px;
+}
+.prompt-title { font-weight: 600; font-size: 14px; color: #8a6d1f; }
+.prompt-box.lv0 .prompt-title { color: #4a5a72; }
+.prompt-count { font-size: 12px; color: #a89a74; }
+.prompt-text { font-size: 14px; line-height: 1.6; color: #6b5a2c; }
+.prompt-box.lv0 .prompt-text { color: #475467; }
+.prompt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.prompt-actions .el-button { margin-left: 0; }
 </style>

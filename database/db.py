@@ -40,8 +40,29 @@ def init_db():
     from database import seed     # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _migrate_schema()
     _cleanup_stale_sessions()
     seed.seed_all()
+
+
+def _migrate_schema():
+    """轻量迁移：为旧数据库补上 owner 字段（按账号隔离数据）。
+
+    SQLite 的 create_all 不会给已存在的表加列，因此这里用 ALTER TABLE
+    补齐；旧数据统一归属 demo 账号，保持原有演示数据可见。"""
+    with engine.connect() as conn:
+        for table in ("child_profile", "training_session"):
+            cols = [row[1] for row in
+                    conn.exec_driver_sql(f"PRAGMA table_info({table})")]
+            if "owner" not in cols:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN owner VARCHAR(64) "
+                    f"DEFAULT 'demo'")
+        conn.exec_driver_sql(
+            "UPDATE child_profile SET owner='demo' WHERE owner IS NULL")
+        conn.exec_driver_sql(
+            "UPDATE training_session SET owner='demo' WHERE owner IS NULL")
+        conn.commit()
 
 
 def _cleanup_stale_sessions():

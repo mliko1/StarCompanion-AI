@@ -6,11 +6,12 @@ from database import models
 from database.db import SessionLocal
 
 
-def dashboard_stats():
-    """首页仪表盘 + 报告页所需的全部统计（一次查询）。"""
+def dashboard_stats(owner="demo"):
+    """首页仪表盘 + 报告页所需的全部统计（一次查询，按账号隔离）。"""
     db = SessionLocal()
     try:
-        sessions = db.query(models.TrainingSession).all()
+        sessions = (db.query(models.TrainingSession)
+                    .filter(models.TrainingSession.owner == owner).all())
         total = len(sessions)
         completed = sum(1 for s in sessions if s.completed)
         completion_rate = round(completed / total, 3) if total else 0.0
@@ -67,8 +68,8 @@ def dashboard_stats():
         db.close()
 
 
-def list_sessions_detailed(limit=20):
-    """最近训练记录（带任务名/场景/儿童昵称）。"""
+def list_sessions_detailed(limit=20, owner="demo"):
+    """最近训练记录（带任务名/场景/儿童昵称，按账号隔离）。"""
     db = SessionLocal()
     try:
         rows = (db.query(models.TrainingSession, models.TrainingTask.name,
@@ -79,6 +80,7 @@ def list_sessions_detailed(limit=20):
                            models.TrainingSession.scene_id == models.SceneInfo.id)
                 .outerjoin(models.ChildInfo,
                            models.TrainingSession.child_id == models.ChildInfo.id)
+                .filter(models.TrainingSession.owner == owner)
                 .order_by(models.TrainingSession.id.desc())
                 .limit(limit).all())
         out = []
@@ -96,17 +98,20 @@ def list_sessions_detailed(limit=20):
         db.close()
 
 
-def list_vision_detailed(limit=100, pending_only=False):
+def list_vision_detailed(limit=100, pending_only=False, owner="demo"):
     """视觉识别记录（含模型名；pending_only 只返回待人工确认的不确定记录）。"""
     db = SessionLocal()
     try:
         q = (db.query(models.VisionRecord, models.ModelVersion.name)
              .outerjoin(models.ModelVersion,
                         models.VisionRecord.model_version_id == models.ModelVersion.id)
+             .join(models.TrainingSession,
+                   models.VisionRecord.session_id == models.TrainingSession.id)
+             .filter(models.TrainingSession.owner == owner)
              .order_by(models.VisionRecord.id.desc()))
         if pending_only:
             reviewed = db.query(models.ManualReview.vision_record_id).subquery()
-            q = q.filter(models.VisionRecord.uncertain.is_(True)).filter(
+            q = q.filter(models.VisionRecord.uncertainty.is_(True)).filter(
                 ~models.VisionRecord.id.in_(reviewed))
         rows = q.limit(limit).all()
         out = []
