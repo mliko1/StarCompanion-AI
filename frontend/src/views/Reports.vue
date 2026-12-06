@@ -251,12 +251,16 @@ const cards = computed(() => {
 })
 
 async function load() {
-  const [d, s] = await Promise.all([api.dashboard(childId.value), api.sessions(50)])
-  data.value = d.data
-  plan.value = d.data.plan || []
-  sessions.value = s.data.sessions
-  await nextTick()
-  renderCharts(d.data)
+  try {
+    const [d, s] = await Promise.all([api.dashboard(childId.value), api.sessions(50)])
+    data.value = d.data
+    plan.value = d.data.plan || []
+    sessions.value = s.data.sessions
+    await nextTick()
+    renderCharts(d.data)
+  } catch (e) {
+    ElMessage.error('统计数据加载失败，请稍后重试')
+  }
 }
 
 function reload() {
@@ -275,7 +279,7 @@ async function loadChildren() {
   try {
     const c = await api.children()
     children.value = c.data.children
-  } catch (e) { console.warn(e) }
+  } catch (e) { ElMessage.warning('儿童档案加载失败') }
 }
 
 async function openReport(sessionId) {

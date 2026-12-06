@@ -91,9 +91,33 @@ def list_scenes():
     return {"scenes": [_scene_to_dict(s) for s in crud.list_scenes()]}
 
 
+def current_user(request: Request):
+    """当前登录用户名；令牌由 auth_guard 校验过，这里只取归属。"""
+    from services import auth_service
+    session = auth_service.verify_token(token_of(request))
+    return session["username"] if session else None
+
+
+def visible_children(request: Request):
+    """只看自己的档案；历史未归属数据（owner_username=NULL）对所有人可见，
+    保证老库升级后原有记录不丢失。"""
+    from database import models
+    from database.db import SessionLocal
+    user = current_user(request)
+    db = SessionLocal()
+    try:
+        q = db.query(models.ChildInfo)
+        if user:
+            q = q.filter((models.ChildInfo.owner_username == user) |
+                         (models.ChildInfo.owner_username.is_(None)))
+        return [_child_to_dict(c) for c in q.order_by(models.ChildInfo.id).all()]
+    finally:
+        db.close()
+
+
 @app.get("/api/children")
-def list_children():
-    return {"children": [_child_to_dict(c) for c in crud.list_children()]}
+def list_children(request: Request):
+    return {"children": visible_children(request)}
 
 
 @app.get("/api/plan")
@@ -140,9 +164,21 @@ class ChildRequest(BaseModel):
 
 
 @app.post("/api/children")
-def create_child(req: ChildRequest):
-    c = crud.create_child(req.nickname, req.birth_year, req.gender, req.notes)
-    return {"ok": True, "child": _child_to_dict(c)}
+def create_child(req: ChildRequest, request: Request):
+    from database import models
+    from database.db import SessionLocal
+    user = current_user(request)
+    db = SessionLocal()
+    try:
+        c = models.ChildInfo(nickname=req.nickname, birth_year=req.birth_year,
+                             gender=req.gender, notes=req.notes,
+                             owner_username=user)
+        db.add(c)
+        db.commit()
+        db.refresh(c)
+        return {"ok": True, "child": _child_to_dict(c)}
+    finally:
+        db.close()
 
 
 @app.put("/api/children/{child_id}")

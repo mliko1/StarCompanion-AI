@@ -14,7 +14,20 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB_PATH = os.path.join(ROOT, "data", "xingban.db")
+
+
+def _resolve_db_path():
+    """测试可设 XINGBAN_DB_PATH 指向临时库；正式运行固定 data/xingban.db。
+
+    这样演示流程/单元测试不会把假数据写进家长的正式库。
+    """
+    custom = os.environ.get("XINGBAN_DB_PATH")
+    if custom:
+        return os.path.abspath(custom)
+    return os.path.join(ROOT, "data", "xingban.db")
+
+
+DB_PATH = _resolve_db_path()
 
 engine = create_engine(
     f"sqlite:///{DB_PATH}",
@@ -63,12 +76,21 @@ INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS ix_report_child_date "
     "ON training_report(child_id, report_date)",
     "CREATE INDEX IF NOT EXISTS ix_report_date ON training_report(report_date)",
+    "CREATE INDEX IF NOT EXISTS ix_child_owner ON child_profile(owner_username)",
 )
 
 
 def _ensure_indexes():
-    """幂等迁移：为旧库补建索引/唯一索引，新库同样安全。"""
+    """幂等迁移：为旧库补列/索引/唯一索引，新库同样安全。"""
     with engine.begin() as conn:
+        cols = {r[1] for r in conn.execute(text("PRAGMA table_info(child_profile)"))}
+        if "owner_username" not in cols:
+            conn.execute(text("ALTER TABLE child_profile "
+                              "ADD COLUMN owner_username VARCHAR(64)"))
+        sess_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(training_session)"))}
+        if "video_path" not in sess_cols:
+            conn.execute(text("ALTER TABLE training_session "
+                              "ADD COLUMN video_path VARCHAR(255)"))
         for ddl in INDEX_DDL:
             conn.execute(text(ddl))
 
@@ -89,8 +111,11 @@ def init_db():
 
     Base.metadata.create_all(bind=engine)
     _ensure_indexes()
+    # 演示库/显式开启时才写演示儿童与 demo 账号，正式库保持干净
+    include_demo = os.environ.get("XINGBAN_SEED_DEMO") == "1" or \
+        os.path.basename(DB_PATH) in ("xingban_demo.db", "xingban_test.db")
+    seed.seed_all(include_demo=include_demo)
     _cleanup_stale_sessions()
-    seed.seed_all()
 
 
 def _cleanup_stale_sessions():

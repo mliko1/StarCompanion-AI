@@ -235,7 +235,7 @@ function openScreen() {
 async function startRecommended() {
   if (!plan.value.length) return
   // 先异步拉起摄像头（大屏打开即刻有画面），再弹大屏，最后启动训练
-  api.startCamera().catch(e => console.warn(e))
+  try { await api.startCamera() } catch (e) { ElMessage.warning('摄像头启动失败，请检查设备连接') }
   if (autoScreen.value) openScreen()
   const task_ids = plan.value.map(p => p.task_id).filter(Boolean)
   const reps = plan.value.map(p => p.reps || 1)
@@ -253,7 +253,7 @@ async function startRecommended() {
 
 async function start() {
   if (!taskId.value) { ElMessage.warning('请先选择训练任务'); return }
-  api.startCamera().catch(e => console.warn(e))
+  try { await api.startCamera() } catch (e) { ElMessage.warning('摄像头启动失败，请检查设备连接') }
   if (autoScreen.value) openScreen()
   const r = await api.startTraining({
     task_id: taskId.value, scene_id: sceneId.value || null,
@@ -262,9 +262,15 @@ async function start() {
   ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
   refreshStatus()
 }
-async function pause() { await api.pauseTraining(); refreshStatus() }
-async function resume() { await api.resumeTraining(); refreshStatus() }
-async function stop() { await api.stopTraining(); refreshStatus() }
+async function pause() {
+  const r = await api.pauseTraining(); ElMessage.success(r.data.msg || '已暂停训练'); refreshStatus()
+}
+async function resume() {
+  const r = await api.resumeTraining(); ElMessage.success(r.data.msg || '已继续训练'); refreshStatus()
+}
+async function stop() {
+  const r = await api.stopTraining(); ElMessage.success(r.data.msg || '训练已结束，报告已生成'); refreshStatus()
+}
 
 onMounted(async () => {
   await loadBase()

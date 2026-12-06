@@ -150,6 +150,10 @@ class TrainingService:
         session_code = uuid.uuid4().hex[:16]
         session = crud.create_session(session_code, child_id, task.id,
                                       scene_id, prompt_level)
+        try:
+            camera.start_recording(session_code)
+        except Exception:
+            pass
         self.session_id = session.id
         self.session_code = session_code
         self.task = task
@@ -308,6 +312,10 @@ class TrainingService:
         session_code = uuid.uuid4().hex[:16]
         session = crud.create_session(session_code, child_id, task.id,
                                       scene_id, prompt_level)
+        try:
+            camera.start_recording(session_code)
+        except Exception:
+            pass
         self.session_id = session.id
         self.session_code = session_code
         self.task = task
@@ -689,9 +697,17 @@ class TrainingService:
                 reason = ("识别命中率中等，无法明确判定"
                           if conf >= 0.35 else "训练被主动中止，结果待确认")
             final_status = "uncertain" if uncertain else action_state
+            video_path = None
+            try:
+                rec = camera.stop_recording()
+                if rec:
+                    video_path = os.path.relpath(rec["path"], ROOT).replace("\\", "/")
+            except Exception:
+                pass
             crud.update_session(
                 self.session_id, status=final_status, completed=completed,
-                end_time=datetime.datetime.now(), elapsed_sec=round(elapsed, 1))
+                end_time=datetime.datetime.now(), elapsed_sec=round(elapsed, 1),
+                video_path=video_path)
             crud.add_action_record(
                 self.session_id, step_name=self.task.name if self.task else None,
                 action_id=self.task_params.get("action_id") if self.task_params else None,
@@ -755,9 +771,17 @@ class TrainingService:
             elapsed = 0.0
             if s and s.start_time:
                 elapsed = (datetime.datetime.now() - s.start_time).total_seconds()
+            video_path = None
+            try:
+                rec = camera.stop_recording()
+                if rec:
+                    video_path = os.path.relpath(rec["path"], ROOT).replace("\\", "/")
+            except Exception:
+                pass
             crud.update_session(
                 self.session_id, status=self.state, completed=completed,
-                end_time=datetime.datetime.now(), elapsed_sec=round(elapsed, 1))
+                end_time=datetime.datetime.now(), elapsed_sec=round(elapsed, 1),
+                video_path=video_path)
             step_conf = (getattr(self.skill["inter"], "confidence", 0.0)
                          if self.skill and self.skill.get("inter") else 0.0)
             for i, step in enumerate(self.completed_steps):

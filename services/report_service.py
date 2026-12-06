@@ -122,6 +122,8 @@ def list_sessions_detailed(limit=20):
                 "task_name": task_name, "scene": scene_name, "child": child_name,
                 "prompt_level": s.prompt_level, "status": s.status,
                 "start_time": _iso(s.start_time), "end_time": _iso(s.end_time),
+                "child_id": s.child_id,
+                "video_url": (f"/api/reports/video/{s.id}" if s.video_path else None),
                 "elapsed_sec": s.elapsed_sec, "completed": s.completed,
                 "valid": s.valid, "uncertainty_count": s.uncertainty_count,
             })
@@ -134,9 +136,12 @@ def list_vision_detailed(limit=100, pending_only=False):
     """视觉识别记录（含模型名；pending_only 只返回待人工确认的不确定记录）。"""
     db = SessionLocal()
     try:
-        q = (db.query(models.VisionRecord, models.ModelVersion.name)
+        q = (db.query(models.VisionRecord, models.ModelVersion.name,
+                      models.TrainingSession.video_path)
              .outerjoin(models.ModelVersion,
                         models.VisionRecord.model_version_id == models.ModelVersion.id)
+             .outerjoin(models.TrainingSession,
+                        models.VisionRecord.session_id == models.TrainingSession.id)
              .order_by(models.VisionRecord.id.desc()))
         if pending_only:
             reviewed = db.query(models.ManualReview.vision_record_id).subquery()
@@ -144,9 +149,10 @@ def list_vision_detailed(limit=100, pending_only=False):
                 ~models.VisionRecord.id.in_(reviewed))
         rows = q.limit(limit).all()
         out = []
-        for v, mv_name in rows:
+        for v, mv_name, video_path in rows:
             out.append({
                 "id": v.id, "session_id": v.session_id, "model": mv_name,
+                "video_url": (f"/api/reports/video/{v.session_id}" if video_path else None),
                 "raw_result": v.raw_result, "confidence": v.confidence,
                 "uncertainty": v.uncertainty, "uncertainty_reason": v.uncertainty_reason,
                 "timestamp": _iso(v.timestamp),

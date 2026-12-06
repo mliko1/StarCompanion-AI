@@ -70,6 +70,10 @@ class CameraService:
         self.fps = 0.0
         self.error = None
         self._t_last = time.time()
+        # 训练片段录制（人工确认回放用）
+        self._writer = None
+        self._record_path = None
+        self._record_frames = 0
 
     # ---------- MediaPipe 异步回调 ----------
     def _cache(self, cache, ts_ms, value):
@@ -183,6 +187,9 @@ class CameraService:
             with self.frame_lock:
                 self.raw_frame = frame.copy()            # 原始帧：识别用
                 self.latest_frame = cv2.flip(frame, 1)  # 镜像帧：显示用
+                if self._writer is not None:
+                    self._writer.write(self.raw_frame)
+                    self._record_frames += 1
 
             # 用原始帧做识别，保证左右手不颠倒；pose 与 hand 用同一帧号对齐
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
@@ -261,6 +268,37 @@ class CameraService:
             "hands": hands or None,
         }
 
+    def start_recording(self, session_code):
+        """开始录制训练片段到 data/videos/{session_code}.mp4。"""
+        if not self.running:
+            return {"ok": False, "msg": "摄像头未启动，无法录制"}
+        if self._writer is not None:
+            self.stop_recording()
+        video_dir = os.path.join(ROOT, "data", "videos")
+        os.makedirs(video_dir, exist_ok=True)
+        path = os.path.join(video_dir, f"{session_code}.mp4")
+        h, w = 480, 640
+        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 15.0, (w, h))
+        if not writer.isOpened():
+            return {"ok": False, "msg": "视频录制初始化失败"}
+        self._writer = writer
+        self._record_path = path
+        self._record_frames = 0
+        return {"ok": True, "path": path}
+
+    def stop_recording(self):
+        """结束录制并返回文件信息（不含帧时返回 None）。"""
+        writer, path, frames = self._writer, self._record_path, self._record_frames
+        self._writer = None
+        self._record_path = None
+        self._record_frames = 0
+        if writer is None:
+            return None
+        writer.release()
+        if frames == 0 or not path or not os.path.exists(path):
+            return None
+        return {"path": path, "frames": frames, "size": os.path.getsize(path)}
+
     def status(self):
         return {
             "running": self.running,
@@ -270,6 +308,7 @@ class CameraService:
         }
 
     def stop(self):
+        self.stop_recording()
         self.running = False
         if self.thread is not None:
             self.thread.join(timeout=1.0)

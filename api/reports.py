@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """报告 / 统计 / 人工确认接口。"""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from api.auth import token_of
 from database import crud
 from database.db import SessionLocal as report_session_local
 from services import report_service
@@ -11,32 +13,95 @@ from services import report_service
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
 
+def _visible_child_ids(request: Request):
+    """当前账号可见的儿童 id；历史未归属档案同样可见。"""
+    from services import auth_service
+    from database import models
+    session = auth_service.verify_token(token_of(request))
+    user = session["username"] if session else None
+    db = report_session_local()
+    try:
+        q = db.query(models.ChildInfo.id)
+        if user:
+            q = q.filter((models.ChildInfo.owner_username == user) |
+                         (models.ChildInfo.owner_username.is_(None)))
+        return [r[0] for r in q.all()]
+    finally:
+        db.close()
+
+
+def _check_child(request: Request, child_id):
+    if child_id is not None and child_id not in _visible_child_ids(request):
+        raise HTTPException(status_code=403, detail="无权访问该儿童档案")
+
+
+def _check_session(request: Request, session_id):
+    """按训练会话归属校验，避免越权读取他人孩子的记录。"""
+    from database import models
+    db = report_session_local()
+    try:
+        s = db.get(models.TrainingSession, session_id)
+        if not s:
+            raise HTTPException(status_code=404, detail="训练记录不存在")
+        _check_child(request, s.child_id)
+    finally:
+        db.close()
+
+
+@router.get("/video/{session_id}")
+def session_video(request: Request, session_id: int):
+    """回放训练片段（按会话归属校验，防止越权查看他人孩子）。"""
+    import os
+    from database import models
+    from database.db import ROOT
+    _check_session(request, session_id)
+    db = report_session_local()
+    try:
+        s = db.get(models.TrainingSession, session_id)
+        path = s.video_path if s else None
+    finally:
+        db.close()
+    if not path:
+        raise HTTPException(status_code=404, detail="该训练没有保存视频")
+    full = path if os.path.isabs(path) else os.path.join(ROOT, path)
+    if not os.path.isfile(full):
+        raise HTTPException(status_code=404, detail="视频文件不存在")
+    return FileResponse(full, media_type="video/mp4", filename=os.path.basename(full))
+
+
 @router.get("/dashboard")
-def dashboard(child_id: int | None = None):
+def dashboard(request: Request, child_id: int | None = None):
+    _check_child(request, child_id)
     return report_service.dashboard_stats(child_id)
 
 
 @router.get("/sessions")
-def sessions(limit: int = 20):
-    return {"sessions": report_service.list_sessions_detailed(limit)}
+def sessions(request: Request, limit: int = 20):
+    allowed = _visible_child_ids(request)
+    return {"sessions": [s for s in report_service.list_sessions_detailed(limit)
+                         if s.get("child_id") in allowed]}
 
 
 @router.get("/session/{session_id}")
-def session_report(session_id: int):
+def session_report(request: Request, session_id: int):
+    _check_session(request, session_id)
     return report_service.session_report(session_id)
 
 
 @router.get("/professional/{session_id}")
-def professional_report(session_id: int):
+def professional_report(request: Request, session_id: int):
     """训练结束后的个体化专业报告（给家长查看）。"""
+    _check_session(request, session_id)
     from services.professional_report import build_professional_report
     return build_professional_report(session_id)
 
 
 @router.get("/history")
-def report_history(child_id: int | None = None, date_from: str | None = None,
-                   date_to: str | None = None, limit: int = 100):
+def report_history(request: Request, child_id: int | None = None,
+                   date_from: str | None = None, date_to: str | None = None,
+                   limit: int = 100):
     """历史训练报告列表（可按儿童与日期范围筛选）。"""
+    _check_child(request, child_id)
     from services.professional_report import list_saved
     return {"reports": list_saved(child_id, date_from, date_to, limit)}
 

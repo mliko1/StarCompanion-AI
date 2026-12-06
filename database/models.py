@@ -58,6 +58,7 @@ class ChildInfo(Base):
     __tablename__ = "child_profile"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    owner_username = Column(String(64), index=True, nullable=True)  # 归属账号；NULL=历史数据
     nickname = Column(String(64), nullable=False, unique=True)
     birth_year = Column(Integer)
     gender = Column(String(8))
@@ -155,6 +156,7 @@ class TrainingSession(Base):
     start_time = Column(DateTime, default=now)
     end_time = Column(DateTime)
     elapsed_sec = Column(Float, default=0.0)
+    video_path = Column(String(255), nullable=True)  # 训练片段（人工确认回放用）
     completed = Column(Boolean, default=False)
     valid = Column(Boolean, default=True)
     uncertainty_count = Column(Integer, default=0)

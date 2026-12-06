@@ -7,9 +7,15 @@
 import os
 import sqlite3
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+
+# 单测使用临时库，绝不写正式 data/xingban.db
+_TMP_DIR = tempfile.mkdtemp(prefix="xingban_test_")
+os.environ["XINGBAN_DB_PATH"] = os.path.join(_TMP_DIR, "xingban_test.db")
+os.environ["XINGBAN_SEED_DEMO"] = "0"
 
 from database import models  # noqa: E402
 from database.db import Base, DB_PATH, engine  # noqa: E402
@@ -94,6 +100,8 @@ def test_suggest_with_stats_equals_suggest():
 
 
 def main():
+    from database.db import init_db
+    init_db()  # 在临时库上建表
     tests = [v for k, v in globals().items() if k.startswith("test_")]
     for t in tests:
         t()

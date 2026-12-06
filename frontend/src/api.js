@@ -1,14 +1,30 @@
 import axios from 'axios'
+import { ElMessage } from 'element-plus'
 
 const http = axios.create({ baseURL: '', timeout: 10000, withCredentials: true })
 
+let pending = 0
+export function isRequesting() { return pending > 0 }
+
+http.interceptors.request.use((cfg) => { pending += 1; return cfg })
+
 http.interceptors.response.use(
-  (r) => r,
+  (r) => { pending = Math.max(0, pending - 1); return r },
   (err) => {
-    if (err.response && err.response.status === 401 &&
-        !window.location.hash.startsWith('#/login')) {
-      localStorage.removeItem('xb_user')
-      window.location.hash = '#/login'
+    pending = Math.max(0, pending - 1)
+    const status = err.response ? err.response.status : 0
+    if (status === 401) {
+      if (!window.location.hash.startsWith('#/login')) {
+        localStorage.removeItem('xb_user')
+        window.location.hash = '#/login'
+        ElMessage.warning('登录已失效，请重新登录')
+      }
+    } else if (status === 403) {
+      ElMessage.error('没有权限访问该内容')
+    } else if (status >= 500) {
+      ElMessage.error('服务暂时不可用，请稍后重试')
+    } else if (status === 0 && err.code !== 'ERR_CANCELED') {
+      ElMessage.error('无法连接服务，请检查是否已启动训练系统')
     }
     return Promise.reject(err)
   },
@@ -28,6 +44,7 @@ export default {
   plan: () => http.get('/api/plan'),
   // 训练控制
   startTraining: (payload) => http.post('/api/training/start', payload),
+  startPlan: (payload) => http.post('/api/training/start-plan', payload),
   pauseTraining: () => http.post('/api/training/pause'),
   resumeTraining: () => http.post('/api/training/resume'),
   stopTraining: () => http.post('/api/training/stop'),

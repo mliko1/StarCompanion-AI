@@ -55,15 +55,21 @@
             <el-input v-model="row.corrected_text" size="small" placeholder="有误时填写正确结果" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="220">
+        <el-table-column label="操作" width="290">
           <template #default="{ row }">
-            <el-button size="small" type="success" @click="confirm(row, true)">识别正确</el-button>
-            <el-button size="small" type="warning" @click="confirm(row, false)">识别有误</el-button>
+            <el-button size="small" :disabled="!row.video_url" @click="openVideo(row)">回放</el-button>
+            <el-button size="small" type="success" :loading="submitting" @click="confirm(row, true)">识别正确</el-button>
+            <el-button size="small" type="warning" :loading="submitting" @click="confirm(row, false)">识别有误</el-button>
           </template>
         </el-table-column>
       </el-table>
       <div v-if="!records.length" class="muted">暂无待确认记录</div>
     </el-card>
+
+    <el-dialog v-model="videoVisible" title="训练片段回放" width="720px" :close-on-click-modal="false">
+      <video v-if="videoUrl" :src="videoUrl" controls autoplay style="width: 100%; background: #000; border-radius: 8px" />
+      <p v-else class="muted">该记录没有可用的训练视频</p>
+    </el-dialog>
   </div>
 </template>
 
@@ -75,7 +81,15 @@ import api from '../api'
 const records = ref([])
 const children = ref([])
 const tasks = ref([])
+const submitting = ref(false)
+const videoVisible = ref(false)
+const videoUrl = ref('')
 const handForm = ref({ child_id: null, task_id: null, preferred_hand: 'right' })
+
+function openVideo(row) {
+  videoUrl.value = row.video_url || ''
+  videoVisible.value = true
+}
 
 async function load() {
   const r = await api.vision(true)
@@ -106,12 +120,19 @@ async function confirm(row, isCorrect) {
   const corrected = row.corrected_text
     ? { text: row.corrected_text, action_id: row.corrected_text }
     : null
-  await api.submitReview({
-    vision_record_id: row.id, is_correct: isCorrect,
-    corrected_result: corrected, note: row.corrected_text || null,
-  })
-  ElMessage.success('已保存人工确认' + (isCorrect ? '' : '并回写纠正结果'))
-  load()
+  submitting.value = true
+  try {
+    await api.submitReview({
+      vision_record_id: row.id, is_correct: isCorrect,
+      corrected_result: corrected, note: row.corrected_text || null,
+    })
+    ElMessage.success('已保存人工确认' + (isCorrect ? '' : '并回写纠正结果'))
+    await load()
+  } catch (e) {
+    ElMessage.error('保存失败，请稍后重试')
+  } finally {
+    submitting.value = false
+  }
 }
 
 onMounted(() => {

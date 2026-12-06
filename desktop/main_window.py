@@ -224,9 +224,20 @@ class MainWindow(QMainWindow):
 
     def _auto_start_camera(self):
         try:
-            http_post("/api/camera/start", {}, timeout=20)
-        except Exception:
-            pass
+            r = http_post("/api/camera/start", {}, timeout=20)
+            if r and r.get("ok") is False:
+                self.after(0, lambda: self.status_label.setText(
+                    f"摄像头启动失败：{r.get('msg', '请检查设备连接')}"))
+        except Exception as e:
+            self.after(0, lambda: self.status_label.setText(
+                "摄像头启动失败，请确认后端已启动并检查设备连接"))
+
+    def after(self, ms, fn):
+        """模拟 Tk after，用 Qt 定时器把子线程更新切回主线程。"""
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(fn)
+        timer.start(ms)
 
     # ---------- 主题 ----------
     def _apply_theme(self):
@@ -381,9 +392,11 @@ class MainWindow(QMainWindow):
     def stop_training(self):
         self.poll_timer.stop()
         try:
-            http_post("/api/training/stop", {})
+            resp = http_post("/api/training/stop", {})
+            self.status_label.setText(resp.get("msg", "训练已结束，报告已生成"))
         except Exception:
-            pass
+            self.status_label.setText("结束训练失败，请检查后端连接")
+            QMessageBox.warning(self, "提示", "结束训练请求失败，请检查后端是否已启动")
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self._show_result()
@@ -393,6 +406,7 @@ class MainWindow(QMainWindow):
         try:
             st = http_get("/api/training/status")
         except Exception:
+            self.status_label.setText("连接中断，请检查后端是否仍在运行")
             return
         self._last_status = st
         self._update_plan_list(st)

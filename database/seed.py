@@ -104,11 +104,20 @@ def seed_users():
         db.close()
 
 
-def seed_all():
-    return {
+def seed_all(include_demo=False):
+    """只种共享基础数据（任务/场景/模型）。
+
+    默认儿童与 demo 账号属于演示数据，只有 include_demo=True（演示/测试环境）
+    才写入；正式库不再被演示数据污染。
+    """
+    result = {
         "tasks": seed_tasks(),
         "scenes": seed_scenes(),
         "models": seed_models(),
-        "children": seed_child(),
-        "users": seed_users(),
+        "children": 0,
+        "users": 0,
     }
+    if include_demo:
+        result["children"] = seed_child()
+        result["users"] = seed_users()
+    return result

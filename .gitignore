@@ -10,6 +10,10 @@ data/xingban.db
 data/xingban.db-shm
 data/xingban.db-wal
 data/backups/
+data/videos/
+data/xingban_demo.db
+data/xingban_demo.db-shm
+data/xingban_demo.db-wal
 data/*.bak
 data/*.old
 data/sequence_logs/
