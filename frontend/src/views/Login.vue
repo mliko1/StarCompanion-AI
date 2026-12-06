@@ -17,7 +17,6 @@
             <span @click="mode = 'register'">注册新账号</span>
             <span class="muted-link" @click="forgot">忘记密码？</span>
           </div>
-          <div class="demo" @click="demoLogin">演示账号一键登录（demo / 123456）</div>
         </template>
 
         <template v-else>
@@ -66,7 +65,7 @@ function backToLogin() {
 }
 
 function forgot() {
-  ElMessage.info('演示版暂不支持找回密码，请使用演示账号或重新注册')
+  ElMessage.info('演示版暂不支持找回密码，请重新注册账号')
 }
 
 async function submit() {
@@ -90,18 +89,6 @@ async function submit() {
     const r = await login(username, password)
     if (!r.ok) return ElMessage.error(r.msg)
     ElMessage.success('欢迎回来')
-    router.replace('/')
-  } finally {
-    busy.value = false
-  }
-}
-
-async function demoLogin() {
-  if (busy.value) return
-  busy.value = true
-  try {
-    const r = await login('demo', '123456')
-    if (!r.ok) return ElMessage.error(r.msg)
     router.replace('/')
   } finally {
     busy.value = false
@@ -170,8 +157,6 @@ async function demoLogin() {
 }
 .links span:hover { opacity: 0.8; }
 .links .muted-link { color: #86868b; }
-.demo { margin-top: 16px; font-size: 12.5px; color: #86868b; cursor: pointer; }
-.demo:hover { color: #0b63ce; }
 
 .agreement { margin-top: 20px; font-size: 11px; color: #86868b; line-height: 1.6; }
 .warm {
