@@ -20,6 +20,8 @@ from collections import deque
 import cv2
 
 from object_detector import load_model, detect_objects, draw_detections
+from pose_utils import (hand_center, hand_center_21, point_reliable,
+                        HAND_POINTS_L, HAND_POINTS_R)
 
 LOG_PATH = "data/interaction_logs/interaction_log.csv"
 
@@ -33,13 +35,6 @@ VOTE_MIN = 5           # 窗口内至少几帧成立
 TOUCH_EXPAND = 1.35    # 接触判定时边界框放大倍数
 PICK_DISP_RATIO = 0.4  # 拿起判定：位移 > 0.4 倍肩宽
 PLACE_STILL_SEC = 0.6  # 放下判定：物品静止时长
-
-
-def hand_center(lms, idx_points):
-    """手掌中心坐标（归一化）。"""
-    x = sum(lms[i].x for i in idx_points) / len(idx_points)
-    y = sum(lms[i].y for i in idx_points) / len(idx_points)
-    return x, y
 
 
 def dist_to_bbox(px, py, bbox):
@@ -61,9 +56,12 @@ def point_in_box(px, py, bbox, expand=1.0):
 class InteractionDetector:
     """规则式交互判断器：跟踪目标物品，多帧投票输出交互状态。"""
 
-    def __init__(self, target_name, frame_w, frame_h):
+    def __init__(self, target_name, frame_w, frame_h, preferred_hand="unknown"):
         self.target_name = target_name
         self.frame_w, self.frame_h = frame_w, frame_h
+        # 个体化：惯用手。left/right 时优先追踪该手（可见即用，忽略另一手干扰）；
+        # unknown/both 时保持"取离物品最近的手"。
+        self.preferred_hand = (preferred_hand or "unknown").lower()
         self.prev_center = None      # 物品上一帧中心
         self.touched_center = None   # 首次接触时的物品中心
         self.near_votes = deque(maxlen=VOTE_WINDOW)
@@ -74,21 +72,63 @@ class InteractionDetector:
         self.evidence = {}
         self.last_bbox = None        # 最后一次检测到的目标框（宽限期用）
         self.last_seen = 0.0         # 最后检测到目标的时刻
+        self.target_track_id = None  # 当前锁定目标的跟踪 ID（防同类物品串台）
+        self.confidence = 0.0        # 最近一帧交互判定的连续置信度
         self.GRACE_SEC = 0.5         # 目标丢失宽限期
+
+    def _hand_order(self):
+        """返回手部遍历顺序：指定惯用手时该手优先。"""
+        if self.preferred_hand == "left":
+            return ((HAND_POINTS_L, "left"), (HAND_POINTS_R, "right"))
+        if self.preferred_hand == "right":
+            return ((HAND_POINTS_R, "right"), (HAND_POINTS_L, "left"))
+        return ((HAND_POINTS_L, "left"), (HAND_POINTS_R, "right"))
 
     def _switch(self, new_state):
         changed = new_state != self.state
         self.state = new_state
         return changed
 
-    def update(self, lms, detections, now):
-        """输入姿态关键点和物品检测，返回 (state, evidence, changed)。"""
-        # 1. 找目标物品（按名字匹配，取置信度最高者）
+    def _hand_centers(self, lms, hands):
+        """返回 [(掌心坐标, 'left'/'right')]，优先 21 点，缺失时回退 Pose。"""
+        out = []
+        for idx_pts, hname in self._hand_order():
+            hx, hy = None, None
+            if hands:
+                side = "L" if idx_pts == HAND_POINTS_L else "R"
+                c = hand_center_21(hands.get(side))
+                if c is not None:
+                    hx, hy = c
+            if (hx is None and len(lms) > max(idx_pts) and
+                    all(point_reliable(lms[i]) for i in idx_pts)):
+                hx, hy = hand_center(lms, idx_pts)
+            if hx is not None:
+                out.append(((hx, hy), hname))
+        return out
+
+    def update(self, lms, detections, now, hands=None):
+        """输入姿态关键点/手部 21 点和物品检测，返回 (state, evidence, changed)。"""
+        # 1. 找目标物品：优先沿用已锁定的 track_id；同类物品多实例时防止串台
+        candidates = [d for d in detections if d["name"] == self.target_name]
         target = None
-        for det in detections:
-            if det["name"] == self.target_name:
-                if target is None or det["confidence"] > target["confidence"]:
-                    target = det
+        if self.target_track_id is not None:
+            target = next(
+                (d for d in candidates
+                 if d.get("track_id") == self.target_track_id), None)
+        if target is None and candidates:
+            # 首次锁定：优先离手最近的候选；手不可见时才退化为置信度最高者
+            centers = self._hand_centers(lms, hands)
+            if centers:
+                def hand_dist(d):
+                    bx1, by1, bx2, by2 = d["bbox"]
+                    return min(dist_to_bbox(h[0] * self.frame_w,
+                                            h[1] * self.frame_h,
+                                            (bx1, by1, bx2, by2))
+                               for h, _ in centers)
+                target = min(candidates, key=hand_dist)
+            else:
+                target = max(candidates, key=lambda d: d["confidence"])
+            self.target_track_id = target.get("track_id")
         if target is None:
             # 宽限期：检测偶尔丢帧时沿用最后已知位置，避免状态闪烁
             if self.last_bbox is not None and now - self.last_seen < self.GRACE_SEC:
@@ -113,13 +153,14 @@ class InteractionDetector:
                     (ocenter[1] - self.prev_center[1]) ** 2) ** 0.5 / shoulder_w
         self.prev_center = ocenter
 
-        # 3. 双手中心，取离物品最近的一只
+        # 3. 手部中心选择（个体化：指定惯用手时优先该手，忽略另一手干扰）
         hand, hand_name = None, None
-        for idx_pts, hname in ((HAND_POINTS_L, "left"), (HAND_POINTS_R, "right")):
-            try:
-                hx, hy = hand_center(lms, idx_pts)
-            except IndexError:
-                continue
+        prefer = self.preferred_hand in ("left", "right")
+        for (hx, hy), hname in self._hand_centers(lms, hands):
+            if prefer:
+                # 惯用手模式：_hand_order 把惯用手排第一，可见即采用
+                hand, hand_name = (hx, hy), hname
+                break
             d = dist_to_bbox(hx, hy, (x1, y1, x2, y2))
             if hand is None or d < dist_to_bbox(hand[0], hand[1],
                                                 (x1, y1, x2, y2)):
@@ -169,11 +210,20 @@ class InteractionDetector:
             if self.state != "placing_candidate":
                 changed = self._switch("uncertain")
 
+        vote_ratio = (sum(self.near_votes) / len(self.near_votes)
+                      if self.near_votes else 0.0)
+        # 连续置信度：投票越一致、手离物品越近、目标跟踪越稳定，分数越高
+        proximity = max(0.0, min(1.0, 1.0 - dist / 2.0))
+        tracking_bonus = 0.1 if self.target_track_id else 0.0
+        self.confidence = round(
+            min(1.0, 0.55 * vote_ratio + 0.35 * proximity + tracking_bonus), 3)
         self.evidence = {
             "hand": hand_name,
             "dist": round(dist, 3),
             "frame_disp": round(disp, 3),
             "votes": f"{sum(self.near_votes)}/{len(self.near_votes)}",
+            "track_id": self.target_track_id,
+            "confidence": self.confidence,
         }
         return self.state, self.evidence, changed
 

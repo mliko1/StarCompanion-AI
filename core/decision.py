@@ -71,11 +71,15 @@ def suggest(sessions, uncertainty_ratio=0.0, trend=0.0):
         trend: 近期完成率趋势（正=上升，负=下降）
     输出：[{type, text, level(1提示/2建议/3注意)}]
     """
-    n = len([s for s in sessions if s.get("valid", 1)])
-    pdi = compute_pdi([s.get("prompt_level") for s in sessions])
-    ir = independent_rate(sessions)
-    cr = completion_rate(sessions)
+    return suggest_with_stats(
+        len([s for s in sessions if s.get("valid", 1)]),
+        compute_pdi([s.get("prompt_level") for s in sessions]),
+        independent_rate(sessions), completion_rate(sessions),
+        uncertainty_ratio=uncertainty_ratio, trend=trend)
 
+
+def suggest_with_stats(n, pdi, ir, cr, uncertainty_ratio=0.0, trend=0.0):
+    """与 suggest 同规则，但接收已经 SQL 聚合好的统计量，避免全表进内存。"""
     out = []
     # 数据不足优先
     if n < 5:

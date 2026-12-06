@@ -12,39 +12,28 @@
 原则：练得越差的越优先练，已经会的少练、不重复无效训练。
 """
 
+from sqlalchemy import case, func
+
 from database import models
 from database.db import SessionLocal
 
 
-def build_plan(child_id=None, owner="demo", limit=5):
+def build_plan(child_id=None, limit=5):
     db = SessionLocal()
     try:
         # 1. 所有动作类任务
         tasks = (db.query(models.TrainingTask)
                  .filter(models.TrainingTask.type == "action").all())
 
-        # 2. 该账号（或指定儿童）的训练记录
-        if child_id is None:
-            child = (db.query(models.ChildInfo)
-                     .filter(models.ChildInfo.owner == owner).first())
-            if child:
-                child_id = child.id
-        q = db.query(models.TrainingSession)
+        # 2+3. 按任务 SQL 聚合完成情况（不再把全部会话读入内存）
+        S = models.TrainingSession
+        q = db.query(S.task_id, func.count(S.id).label("tries"),
+                     func.sum(case((S.completed.is_(True), 1), else_=0))
+                     .label("done")).filter(S.task_id.isnot(None))
         if child_id is not None:
-            q = q.filter(models.TrainingSession.child_id == child_id)
-        else:
-            q = q.filter(models.TrainingSession.owner == owner)
-        sessions = q.all()
-
-        # 3. 按任务统计完成情况
-        stats = {}
-        for s in sessions:
-            if s.task_id is None:
-                continue
-            st = stats.setdefault(s.task_id, {"tries": 0, "done": 0})
-            st["tries"] += 1
-            if s.completed:
-                st["done"] += 1
+            q = q.filter(S.child_id == child_id)
+        stats = {tid: {"tries": int(tries), "done": int(done or 0)}
+                 for tid, tries, done in q.group_by(S.task_id).all()}
 
         need_improve, consolidate, mastered = [], [], []
         practiced_ids = set()
@@ -105,4 +94,19 @@ def build_plan(child_id=None, owner="demo", limit=5):
 
 
 def _entry(item, kind, reason):
-    return {**item, "kind": kind, "reason": reason}
+    """生成推荐条目，并给出该动作建议训练次数（轮次）。
+
+    次数规则（与 kind 对应，可直接用于方案连续训练）：
+    - strengthen 完成率偏低：3 轮，重点加强；
+    - consolidate 巩固：2 轮；
+    - new 新动作：2 轮，循序渐进；
+    - review 已掌握复习：1 轮。
+    另外完成率越低适当加练，最多 5 轮，避免无效重复。
+    """
+    base = {"strengthen": 3, "consolidate": 2, "new": 2, "review": 1}.get(kind, 2)
+    rate = item.get("rate", 0)
+    if kind == "strengthen" and rate < 0.25:
+        base = 5
+    elif kind == "consolidate" and rate >= 0.8:
+        base = 1
+    return {**item, "kind": kind, "reason": reason, "reps": base}

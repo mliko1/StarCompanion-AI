@@ -1,6 +1,6 @@
 <template>
   <div class="app">
-    <aside v-if="!isLogin" class="sidebar">
+    <aside v-if="!isLogin && !isScreen" class="sidebar">
       <div class="brand">
         <span class="brand-text">星伴<em>AI</em></span>
       </div>
@@ -10,14 +10,20 @@
           <span class="icon"><LineIcon :name="item.icon" /></span><span>{{ item.title }}</span>
         </router-link>
       </nav>
-      <div class="sidebar-foot">家庭康复训练辅助</div>
+      <div class="sidebar-foot">
+        <div class="user-line">
+          <span class="user-name">{{ user || '未登录' }}</span>
+          <el-button link type="primary" @click="onLogout">退出登录</el-button>
+        </div>
+        <div class="foot-tip">家庭康复训练辅助</div>
+      </div>
     </aside>
 
-    <main class="content" :class="{ 'content-full': isLogin }">
+    <main class="content" :class="{ 'content-full': isLogin || isScreen }">
       <router-view />
     </main>
 
-    <nav v-if="!isLogin" class="tabbar">
+    <nav v-if="!isLogin && !isScreen" class="tabbar">
       <router-link v-for="item in menus" :key="item.path" :to="item.path"
                    class="tab-item" :class="{ active: $route.path === item.path }">
         <span class="icon"><LineIcon :name="item.icon" /></span><span>{{ item.title }}</span>
@@ -27,13 +33,26 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import LineIcon from './components/LineIcon.vue'
+import { currentUser, logout } from './auth'
+
+const user = ref(currentUser())
+const router = useRouter()
+
+async function onLogout() {
+  await logout()
+  user.value = ''
+  router.replace('/login')
+}
+
+watch(() => route.path, () => { user.value = currentUser() })
 
 const menus = [
   { path: '/', title: '首页', icon: 'home' },
   { path: '/training', title: '训练', icon: 'training' },
+  { path: '/calibration', title: '校准', icon: 'calibrate' },
   { path: '/reports', title: '报告', icon: 'reports' },
   { path: '/review', title: '确认', icon: 'review' },
   { path: '/settings', title: '设置', icon: 'settings' },
@@ -41,6 +60,7 @@ const menus = [
 
 const route = useRoute()
 const isLogin = computed(() => route.path === '/login')
+const isScreen = computed(() => route.path === '/training-screen')
 </script>
 
 <style>
@@ -113,6 +133,14 @@ body {
 .nav-item.active .icon { color: var(--primary); }
 .icon { width: 24px; display: flex; align-items: center; justify-content: center; }
 .sidebar-foot { color: #8296ae; font-size: 12px; text-align: center; padding-top: 12px; }
+.user-line {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 10px; margin-bottom: 8px;
+  background: #eef2f8; border-radius: 8px;
+}
+.user-name { color: #344054; font-weight: 600; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-line .el-button { font-size: 12px; padding: 0; }
+.foot-tip { color: #8296ae; }
 
 /* ---------- 内容区 ---------- */
 .content { margin-left: 224px; padding: 40px 48px 56px; min-height: 100vh; position: relative; }

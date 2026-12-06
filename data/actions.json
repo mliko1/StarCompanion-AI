@@ -1,5 +1,5 @@
 {
-  "_说明": "星伴AI 动作库（声明式规则，共 100 个动作）。加动作=加一条 JSON，不改代码。特征：dy(高低)/dx(左右)/dist(距离)/ratio(距离比)/angle(角度)。点引用：整数索引、mid:i:j、hc:L/hc:R、chest、belly。字段：rules(条件组，组内AND组间OR)、excludes(命中压制)、priority(优先级)、base(静止姿态)。",
+  "_说明": "星伴AI 动作库（声明式规则，共 100 个动作）。加动作=加一条 JSON，不改代码。特征：dy(高低)/dx(左右)/dist(距离)/ratio(距离比)/angle(角度)/dy_ratio(肩宽归一化高低比)/vis(可见性)。点引用：整数索引、mid:i:j、hc:L/hc:R、chest、belly。字段：rules(条件组，组内AND组间OR)、excludes(命中压制)、priority(优先级)、base(静止姿态)、min_visibility(动作级置信度门控，默认0.3)。",
   "actions": [
     {
       "id": "raise_right",
@@ -8,14 +8,25 @@
       "rules": [
         [
           {
-            "f": "dy",
+            "f": "dy_ratio",
             "a": 16,
             "b": 12,
-            "op": "<",
-            "val": -0.06
+            "c": 11,
+            "d": 12,
+            "op": ">",
+            "val": 0.1
+          },
+          {
+            "f": "angle",
+            "a": 12,
+            "b": 14,
+            "c": 16,
+            "op": ">",
+            "val": 90
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.5
     },
     {
       "id": "raise_left",
@@ -24,14 +35,25 @@
       "rules": [
         [
           {
-            "f": "dy",
+            "f": "dy_ratio",
             "a": 15,
             "b": 11,
-            "op": "<",
-            "val": -0.02
+            "c": 11,
+            "d": 12,
+            "op": ">",
+            "val": 0.1
+          },
+          {
+            "f": "angle",
+            "a": 11,
+            "b": 13,
+            "c": 15,
+            "op": ">",
+            "val": 90
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.5
     },
     {
       "id": "both_hands_up",
@@ -40,18 +62,22 @@
       "rules": [
         [
           {
-            "f": "dy",
+            "f": "dy_ratio",
             "a": 15,
             "b": 11,
-            "op": "<",
-            "val": -0.06
+            "c": 11,
+            "d": 12,
+            "op": ">",
+            "val": 0.15
           },
           {
-            "f": "dy",
+            "f": "dy_ratio",
             "a": 16,
             "b": 12,
-            "op": "<",
-            "val": -0.06
+            "c": 11,
+            "d": 12,
+            "op": ">",
+            "val": 0.15
           },
           {
             "f": "angle",
@@ -59,7 +85,7 @@
             "b": 13,
             "c": 15,
             "op": ">",
-            "val": 140
+            "val": 120
           },
           {
             "f": "angle",
@@ -67,7 +93,7 @@
             "b": 14,
             "c": 16,
             "op": ">",
-            "val": 140
+            "val": 120
           }
         ]
       ],
@@ -75,7 +101,8 @@
       "excludes": [
         "raise_left",
         "raise_right"
-      ]
+      ],
+      "min_visibility": 0.5
     },
     {
       "id": "clap",
@@ -217,7 +244,8 @@
       "excludes": [
         "touch_belly",
         "touch_elbow_left",
-        "touch_elbow_right"
+        "touch_elbow_right",
+        "hands_pray"
       ]
     },
     {
@@ -469,6 +497,11 @@
             "val": -0.08
           }
         ]
+      ],
+      "excludes": [
+        "arm_forward_left",
+        "arm_forward_right",
+        "raise_both_forward"
       ]
     },
     {
@@ -523,6 +556,9 @@
             "val": -0.05
           }
         ]
+      ],
+      "excludes": [
+        "kick_left"
       ]
     },
     {
@@ -546,6 +582,9 @@
             "val": -0.05
           }
         ]
+      ],
+      "excludes": [
+        "kick_right"
       ]
     },
     {
@@ -562,6 +601,13 @@
             "val": -0.12
           }
         ]
+      ],
+      "excludes": [
+        "touch_hip_left",
+        "touch_hip_right",
+        "raise_both_forward",
+        "arm_forward_left",
+        "arm_forward_right"
       ]
     },
     {
@@ -677,6 +723,10 @@
             "val": 130
           }
         ]
+      ],
+      "excludes": [
+        "touch_neck_right",
+        "hand_on_chest_right"
       ]
     },
     {
@@ -785,6 +835,10 @@
             "val": 130
           }
         ]
+      ],
+      "excludes": [
+        "touch_elbow_right",
+        "hand_on_chest_right"
       ]
     },
     {
@@ -842,7 +896,8 @@
         "raise_left",
         "raise_right",
         "arm_side_left",
-        "arm_side_right"
+        "arm_side_right",
+        "stretch_chest"
       ]
     },
     {
@@ -887,7 +942,8 @@
         "raise_right",
         "both_hands_up",
         "arm_diag_up_left",
-        "arm_diag_up_right"
+        "arm_diag_up_right",
+        "wave_both"
       ]
     },
     {
@@ -1015,7 +1071,9 @@
       "excludes": [
         "touch_head",
         "touch_forehead_left",
-        "touch_forehead_right"
+        "touch_forehead_right",
+        "touch_ear_right",
+        "touch_nose_right"
       ]
     },
     {
@@ -2069,7 +2127,11 @@
       ],
       "priority": 10,
       "excludes": [
-        "squat"
+        "squat",
+        "arm_forward_left",
+        "arm_forward_right",
+        "raise_both_forward",
+        "head_up"
       ]
     },
     {
@@ -2242,7 +2304,8 @@
             "val": -0.1
           }
         ]
-      ]
+      ],
+      "excludes": []
     },
     {
       "id": "kick_left",
@@ -2378,6 +2441,10 @@
             "val": -0.1
           }
         ]
+      ],
+      "excludes": [
+        "heel_butt_left",
+        "sit_floor"
       ]
     },
     {
@@ -2868,7 +2935,10 @@
       ],
       "priority": 30,
       "excludes": [
-        "touch_head"
+        "touch_head",
+        "touch_mouth_right",
+        "touch_forehead_right",
+        "touch_ear_right"
       ]
     },
     {

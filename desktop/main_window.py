@@ -13,7 +13,9 @@
 """
 
 import json
+import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -21,17 +23,69 @@ import urllib.request
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+    QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 BACKEND = "http://127.0.0.1:8000"
+TOKEN_FILE = os.path.join(os.environ.get("APPDATA", "."), "星伴AI", "desktop_token.txt")
 KIND_CN = {"strengthen": "需加强", "consolidate": "巩固",
            "new": "新动作", "review": "复习"}
 
 
+def _clear_token():
+    try:
+        os.remove(TOKEN_FILE)
+    except OSError:
+        pass
+
+
+def _load_token():
+    """本机桌面端令牌：后端重启后自动重新获取，儿童无需登录。"""
+    try:
+        with open(TOKEN_FILE, encoding="utf-8") as f:
+            token = f.read().strip()
+            if token:
+                return token
+    except OSError:
+        pass
+    try:
+        req = urllib.request.Request(
+            BACKEND + "/api/auth/desktop-token", data=b"{}",
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=3) as r:
+            token = json.loads(r.read().decode("utf-8"))["token"]
+        os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)
+        with open(TOKEN_FILE, "w", encoding="utf-8") as f:
+            f.write(token)
+        return token
+    except Exception:
+        return None
+
+
+def _auth_headers(extra=None):
+    headers = dict(extra or {})
+    token = _load_token()
+    if token:
+        headers["Cookie"] = "xb_token=" + token
+    return headers
+
+
+def _open(request, timeout):
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            _clear_token()
+            request.add_header("Cookie", "xb_token=" + (_load_token() or ""))
+            return urllib.request.urlopen(request, timeout=timeout)
+        raise
+
+
 def http_get(path):
-    with urllib.request.urlopen(BACKEND + path, timeout=2) as r:
+    req = urllib.request.Request(
+        BACKEND + path, headers=_auth_headers())
+    with _open(req, 2) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -39,8 +93,8 @@ def http_post(path, payload, timeout=30):
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         BACKEND + path, data=data,
-        headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+        headers=_auth_headers({"Content-Type": "application/json"}), method="POST")
+    with _open(req, timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -48,7 +102,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("星伴AI · 训练")
-        self.resize(560, 800)
+        self.resize(640, 860)
+        self.setMinimumSize(560, 720)
         self._plan = []                 # 推荐方案 [{task_id,name,kind,reason,rate}]
         self._last_status = None
         self._plan_start_time = None
@@ -58,30 +113,79 @@ class MainWindow(QMainWindow):
         central = QWidget()
         central.setObjectName("central")
         root = QVBoxLayout(central)
-        root.setSpacing(16)
-        root.setContentsMargins(24, 22, 24, 24)
+        root.setSpacing(14)
+        root.setContentsMargins(22, 20, 22, 22)
 
-        # ---------- 标题 ----------
+        # ---------- 顶部品牌条 ----------
+        header = QFrame()
+        header.setObjectName("header")
+        header.setFixedHeight(76)
+        head_row = QHBoxLayout(header)
+        head_row.setContentsMargins(22, 8, 20, 8)
+        logo = QLabel("星")
+        logo.setObjectName("logo")
+        logo.setFixedSize(48, 48)
+        logo.setAlignment(Qt.AlignCenter)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
         title = QLabel("星伴AI · 儿童训练")
         title.setObjectName("title")
-        title.setAlignment(Qt.AlignCenter)
+        subtitle = QLabel("跟着小星一起，每天进步一点点")
+        subtitle.setObjectName("subtitle")
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        head_row.addWidget(logo)
+        head_row.addSpacing(12)
+        head_row.addLayout(title_box, 1)
 
-        # ---------- 摄像头画面 ----------
-        self.video_label = QLabel("摄像头画面（点「开始」后显示）")
+        # ---------- AI 识别监控卡片 ----------
+        monitor_card = QFrame()
+        monitor_card.setObjectName("card")
+        card_row = QVBoxLayout(monitor_card)
+        card_row.setContentsMargins(16, 14, 16, 16)
+        card_row.setSpacing(10)
+
+        monitor_head = QLabel("AI 识别监控")
+        monitor_head.setObjectName("section")
+        monitor_hint = QLabel("骨架 / 动作 / 进度")
+        monitor_hint.setObjectName("hint")
+        head_line = QHBoxLayout()
+        head_line.addWidget(monitor_head)
+        head_line.addStretch(1)
+        head_line.addWidget(monitor_hint)
+
+        self.video_label = QLabel("摄像头启动中…")
         self.video_label.setObjectName("video")
         self.video_label.setAlignment(Qt.AlignCenter)
-        # 只固定高度，不用 Ignored 策略（Ignored 会让布局不占位、控件重叠）
-        self.video_label.setFixedHeight(250)
+        self.video_label.setFixedHeight(300)
         self.video_timer = QTimer(self)
         self.video_timer.setInterval(250)
         self.video_timer.timeout.connect(self._update_video)
         self.video_timer.start()
 
-        # ---------- 今日训练计划 ----------
+        self.monitor_label = QLabel("当前识别：—　状态：待机")
+        self.monitor_label.setObjectName("monitor")
+        self.monitor_label.setWordWrap(True)
+        self.progress_label = QLabel("任务进度：0/0 轮")
+        self.progress_label.setObjectName("progress")
+
+        card_row.addLayout(head_line)
+        card_row.addWidget(self.video_label)
+        card_row.addWidget(self.monitor_label)
+        card_row.addWidget(self.progress_label)
+
+        # ---------- 今日训练计划卡片 ----------
+        plan_card = QFrame()
+        plan_card.setObjectName("card")
+        plan_box = QVBoxLayout(plan_card)
+        plan_box.setContentsMargins(16, 14, 16, 16)
+        plan_box.setSpacing(8)
         plan_title = QLabel("今日训练计划（自动推荐）")
         plan_title.setObjectName("section")
         self.plan_list = QListWidget()
         self.plan_list.setObjectName("planList")
+        plan_box.addWidget(plan_title)
+        plan_box.addWidget(self.plan_list, 1)
 
         # ---------- 状态 ----------
         self.status_label = QLabel("正在加载训练计划…")
@@ -102,10 +206,9 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.start_btn, 1)
         btn_row.addWidget(self.stop_btn, 1)
 
-        root.addWidget(title)
-        root.addWidget(self.video_label)
-        root.addWidget(plan_title)
-        root.addWidget(self.plan_list, 1)
+        root.addWidget(header)
+        root.addWidget(monitor_card)
+        root.addWidget(plan_card, 1)
         root.addWidget(self.status_label)
         root.addLayout(btn_row)
         self.setCentralWidget(central)
@@ -116,38 +219,95 @@ class MainWindow(QMainWindow):
 
         self.load_plan()
         self._sync_backend_state()
+        # 打开大屏/儿童端即自动启用摄像头，不必先在训练端点「开始训练」
+        threading.Thread(target=self._auto_start_camera, daemon=True).start()
+
+    def _auto_start_camera(self):
+        try:
+            r = http_post("/api/camera/start", {}, timeout=20)
+            if r and r.get("ok") is False:
+                self.after(0, lambda: self.status_label.setText(
+                    f"摄像头启动失败：{r.get('msg', '请检查设备连接')}"))
+        except Exception as e:
+            self.after(0, lambda: self.status_label.setText(
+                "摄像头启动失败，请确认后端已启动并检查设备连接"))
+
+    def after(self, ms, fn):
+        """模拟 Tk after，用 Qt 定时器把子线程更新切回主线程。"""
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(fn)
+        timer.start(ms)
 
     # ---------- 主题 ----------
     def _apply_theme(self):
         self.setStyleSheet("""
-            QWidget { font-family: "SimSun", "宋体"; }
-            #central { background: #f4f6fb; }
-            #title { font-size: 28px; font-weight: 800; color: #2b2f3e; letter-spacing: 1px; }
-            #section { font-size: 16px; font-weight: 700; color: #4a5168; }
+            QWidget { font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif; }
+            #central {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #eaf1ff, stop:0.5 #f3f0ff, stop:1 #eefaf6);
+            }
+            #header {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #4c6ef5, stop:0.55 #6b5ce7, stop:1 #9b5de5);
+                border-radius: 20px;
+            }
+            #logo {
+                background: rgba(255,255,255,55); border-radius: 14px;
+                color: #fff; font-size: 24px; font-weight: 800;
+            }
+            #title { font-size: 24px; font-weight: 800; color: #fff; }
+            #subtitle { font-size: 12px; color: #e9e6ff; }
+            #card {
+                background: #fff; border-radius: 20px;
+                border: 1px solid #e8ecf7;
+            }
+            #section { font-size: 16px; font-weight: 800; color: #303a57; }
+            #hint { font-size: 12px; color: #9aa3ba; }
             #video {
-                background: #14161f; color: #7a8199; font-size: 15px;
-                border-radius: 18px; border: 1px solid #e6e9f5;
+                background: #111827; color: #8b95ad; font-size: 14px;
+                border-radius: 14px; padding: 6px;
+            }
+            #monitor {
+                font-size: 14px; color: #1f5fbf; font-weight: 700;
+                background: #eef5ff; border-radius: 10px; padding: 9px 12px;
+            }
+            #progress {
+                font-size: 14px; color: #6c4bc4; font-weight: 700;
+                background: #f3eeff; border-radius: 10px; padding: 9px 12px;
             }
             #planList {
-                font-size: 19px; border: none; background: #fff;
-                border-radius: 16px; padding: 8px;
+                font-size: 16px; border: none; background: transparent;
+                padding: 0 2px;
             }
-            #planList::item { padding: 10px 14px; border-radius: 10px; margin: 3px 0; }
-            #status { font-size: 16px; color: #5b6480; }
+            #planList::item {
+                background: #f6f8fd; color: #3c4460;
+                border-radius: 12px; padding: 11px 14px; margin: 3px 0;
+            }
+            #planList::item:selected { background: #e8efff; color: #2457bd; }
+            #status { font-size: 14px; color: #6b7391; }
             #startBtn {
-                font-size: 24px; font-weight: 700; padding: 18px; border-radius: 16px;
+                font-size: 21px; font-weight: 800; padding: 16px; border-radius: 16px;
                 color: #fff; border: none;
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #5b7cfa, stop:1 #8b5cf6);
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #4c6ef5, stop:1 #7c5cfa);
             }
-            #startBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #6a89ff, stop:1 #9a6cff); }
-            #startBtn:disabled { background: #c9cfdd; }
+            #startBtn:hover {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #5c7cff, stop:1 #8b6bff);
+            }
+            #startBtn:disabled { background: #c6ccdb; color: #f4f6fb; }
             #stopBtn {
-                font-size: 24px; font-weight: 700; padding: 18px; border-radius: 16px;
+                font-size: 21px; font-weight: 800; padding: 16px; border-radius: 16px;
                 color: #fff; border: none;
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff7a7a, stop:1 #f56c6c);
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #ff8a8a, stop:1 #ee6c9a);
             }
-            #stopBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff8c8c, stop:1 #ff6f6f); }
-            #stopBtn:disabled { background: #c9cfdd; }
+            #stopBtn:hover {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #ff9b9b, stop:1 #f47eaa);
+            }
+            #stopBtn:disabled { background: #c6ccdb; color: #f4f6fb; }
         """)
 
     # ---------- 推荐方案 ----------
@@ -156,7 +316,7 @@ class MainWindow(QMainWindow):
             data = http_get("/api/plan")
         except Exception:
             self.plan_list.clear()
-            self.plan_list.addItem("连不上后端，请先双击「启动训练系统.bat」")
+            self.plan_list.addItem("连不上后端，请先在电脑端点「星伴AI」启动器打开训练系统")
             self.status_label.setText("后端未启动")
             return
         self._plan = data.get("plan") or []
@@ -192,8 +352,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "提示", "暂无训练计划，无法开始")
             return
         task_ids = [p["task_id"] for p in self._plan]
+        reps = [p.get("reps", 1) for p in self._plan]
         try:
-            resp = http_post("/api/training/start_plan", {"task_ids": task_ids})
+            http_post("/api/camera/start", {}, timeout=15)
+        except Exception:
+            pass
+        try:
+            resp = http_post("/api/training/start_plan",
+                             {"task_ids": task_ids, "reps": reps})
         except Exception as e:
             # 首次开摄像头+加载模型可能较慢；超时后确认后端实际状态
             try:
@@ -226,9 +392,11 @@ class MainWindow(QMainWindow):
     def stop_training(self):
         self.poll_timer.stop()
         try:
-            http_post("/api/training/stop", {})
+            resp = http_post("/api/training/stop", {})
+            self.status_label.setText(resp.get("msg", "训练已结束，报告已生成"))
         except Exception:
-            pass
+            self.status_label.setText("结束训练失败，请检查后端连接")
+            QMessageBox.warning(self, "提示", "结束训练请求失败，请检查后端是否已启动")
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self._show_result()
@@ -238,12 +406,23 @@ class MainWindow(QMainWindow):
         try:
             st = http_get("/api/training/status")
         except Exception:
+            self.status_label.setText("连接中断，请检查后端是否仍在运行")
             return
         self._last_status = st
         self._update_plan_list(st)
+        # AI 监控：动作名称 / 当前识别 / 状态 / 骨架画面（画面由 _update_video 刷新）
+        cur_action = st.get("current_action") or "—"
+        detected = "已命中 ✓" if st.get("detected_now") else "识别中…"
+        state_cn = {"idle": "待机", "running": "训练中", "paused": "已暂停",
+                    "done": "已完成", "aborted": "已结束",
+                    "uncertain": "待确认"}.get(st.get("state"), st.get("state") or "—")
+        self.monitor_label.setText(
+            f"目标：{st.get('task_name') or '—'}　当前识别：{cur_action}　{detected}　状态：{state_cn}")
         if st.get("plan_mode"):
             idx = st.get("plan_index", 0) + 1
             total = st.get("plan_total", len(self._plan))
+            done_rounds = len(st.get("plan_results") or [])
+            self.progress_label.setText(f"任务进度：{done_rounds}/{total} 轮　第 {idx} 个动作")
             name = self._plan[idx - 1]["name"] if 0 < idx <= len(self._plan) else ""
             hint = "√ 做对了，保持住！" if st.get("detected_now") else "请跟着语音做动作"
             self.status_label.setText(f"第 {idx}/{total} 个动作：{name}　{hint}")
@@ -268,8 +447,9 @@ class MainWindow(QMainWindow):
     # ---------- 摄像头画面 ----------
     def _update_video(self):
         try:
-            req = urllib.request.Request(BACKEND + "/api/camera/snapshot")
-            with urllib.request.urlopen(req, timeout=1) as r:
+            req = urllib.request.Request(
+                BACKEND + "/api/camera/snapshot_pose", headers=_auth_headers())
+            with _open(req, 1) as r:
                 data = r.read()
         except Exception:
             return
@@ -278,9 +458,9 @@ class MainWindow(QMainWindow):
             return
         # 缩放目标用固定高度，宽度取布局分配值（不低于 320），
         # 保证 pixmap 尺寸恒定 ≤ 框体，不会形成"放大循环"
-        w = max(self.video_label.width(), 320)
+        w = max(self.video_label.width() - 12, 320)
         self.video_label.setPixmap(pix.scaled(
-            w, 250, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            w, 288, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     # ---------- 结果弹窗 ----------
     def _show_result(self):
@@ -305,7 +485,25 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        text = f"本次完成 {done}/{total} 个动作{elapsed}{stats_txt}\n\n（识别结果仅供参考，请家长确认）"
+        text = f"本次完成 {done}/{total} 个动作{elapsed}{stats_txt}"
+        # 与网页端统一：拉取同一份专业报告要点（P1-12）
+        try:
+            sid = (st.get("session_id") or
+                   (st.get("plan_results") or [{}])[-1].get("session_id"))
+            if sid:
+                rep = http_get(f"/api/reports/professional/{sid}")
+                highlights = rep.get("highlights") or []
+                if highlights:
+                    text += "\n\n【本次报告要点】\n" + "\n".join(
+                        "· " + h for h in highlights[:4])
+                plan = rep.get("next_plan") or []
+                if plan:
+                    text += "\n【后续建议】\n" + "\n".join(
+                        "· " + p.get("name", "") + "：" + p.get("prompt_suggestion", "")
+                        for p in plan[:3])
+        except Exception:
+            pass
+        text += "\n\n（识别结果仅供参考，请家长确认；详细报告见网页端「报告」栏目）"
         QMessageBox.information(self, "训练结果", text)
 
 

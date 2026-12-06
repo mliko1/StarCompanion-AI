@@ -7,10 +7,22 @@ env/
 
 # ===== 数据库（含用户/训练数据，不入库）=====
 data/xingban.db
+data/xingban.db-shm
+data/xingban.db-wal
+data/backups/
+data/videos/
+data/xingban_demo.db
+data/xingban_demo.db-shm
+data/xingban_demo.db-wal
 data/*.bak
 data/*.old
 data/sequence_logs/
 data/interaction_logs/
+# 人工标注的姿态评估数据（涉及儿童影像衍生数据，不入库）
+data/labeled/
+data.zip
+# 家庭校准采集的图片/标签/训练中间产物（数据，不入库）
+data/custom_dataset/
 
 # ===== 运行日志 =====
 logs/
@@ -18,6 +30,7 @@ logs/
 # ===== 备份文件 =====
 *.bak
 *.old
+backup/
 
 # ===== 文档 / 系统垃圾（不入库）=====
 *.docx
@@ -35,6 +48,8 @@ frontend/node_modules/
 # pose_landmarker_lite.task 未使用（代码使用 full 版）
 vision/models/yolo11n.pt
 vision/models/pose_landmarker_lite.task
+# 家庭校准训练出的自定义权重（体积大，本地生成不入库）
+vision/models/custom_*.pt
 
 # ===== Word/Office 临时锁文件 =====
 ~$*
@@ -47,3 +62,18 @@ Thumbs.db
 .DS_Store
 
 _backend_*.log
+
+# ===== 打包产物（由 scripts/build_launcher.py 本地生成）=====
+build/
+*.spec
+星伴AI.exe
+
+# ===== 开发期本地启动/同步脚本（仅本地保留，不入库）=====
+*.bat
+
+# ===== 早期原型/旧报告（已从仓库移除，本地保留备查）=====
+vision/pose_camera.py
+vision/raise_hand.py
+vision/clap_hands.py
+docs/phase3_implementation_report.md
+docs/phase3_test_report.md

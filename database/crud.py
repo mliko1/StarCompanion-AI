@@ -5,52 +5,82 @@ import datetime
 
 from sqlalchemy import func
 
+from core.personalization import PROFILE_PARAMS
 from database import models
 from database.db import SessionLocal
 
 
 # ---------- 儿童档案 ----------
-def list_children(owner=None):
+def list_children():
     db = SessionLocal()
     try:
-        q = db.query(models.ChildInfo)
-        if owner:
-            q = q.filter(models.ChildInfo.owner == owner)
-        return q.order_by(models.ChildInfo.id).all()
+        return db.query(models.ChildInfo).order_by(models.ChildInfo.id).all()
     finally:
         db.close()
 
 
-def get_or_create_child(nickname=None, owner="demo"):
+def get_or_create_child(nickname="匿名儿童"):
     db = SessionLocal()
     try:
-        c = db.query(models.ChildInfo).filter_by(owner=owner).first()
-        if c:
-            return c
-        if not nickname:
-            nickname = "默认儿童" if owner == "demo" else f"默认儿童-{owner}"
-        # nickname 全局唯一：若被其他账号占用则追加账号后缀
-        if db.query(models.ChildInfo).filter_by(nickname=nickname).first():
-            nickname = f"{nickname}-{owner}"
-        c = models.ChildInfo(nickname=nickname, owner=owner)
-        db.add(c)
-        db.commit()
-        db.refresh(c)
+        c = db.query(models.ChildInfo).filter_by(nickname=nickname).first()
+        if not c:
+            c = models.ChildInfo(nickname=nickname)
+            db.add(c)
+            db.commit()
+            db.refresh(c)
         return c
     finally:
         db.close()
 
 
-def create_child(nickname, birth_year=None, gender=None, notes=None,
-                 owner="demo"):
+def create_child(nickname, birth_year=None, gender=None, notes=None):
     db = SessionLocal()
     try:
         c = models.ChildInfo(nickname=nickname, birth_year=birth_year,
-                             gender=gender, notes=notes, owner=owner)
+                             gender=gender, notes=notes)
         db.add(c)
         db.commit()
         db.refresh(c)
         return c
+    finally:
+        db.close()
+
+
+def update_child(child_id, nickname=None, birth_year=None, gender=None,
+                 notes=None):
+    db = SessionLocal()
+    try:
+        c = db.get(models.ChildInfo, child_id)
+        if c:
+            if nickname is not None:
+                c.nickname = nickname
+            if birth_year is not None:
+                c.birth_year = birth_year
+            if gender is not None:
+                c.gender = gender
+            if notes is not None:
+                c.notes = notes
+            db.commit()
+            db.refresh(c)
+        return c
+    finally:
+        db.close()
+
+
+def delete_child(child_id):
+    """删除儿童档案；存在训练记录时拒绝删除（返回 False）。"""
+    db = SessionLocal()
+    try:
+        c = db.get(models.ChildInfo, child_id)
+        if not c:
+            return False
+        n = (db.query(models.TrainingSession)
+             .filter_by(child_id=child_id).count())
+        if n > 0:
+            return False
+        db.delete(c)
+        db.commit()
+        return True
     finally:
         db.close()
 
@@ -92,14 +122,12 @@ def get_scene_by_name(name):
 
 
 # ---------- 训练会话 ----------
-def create_session(session_code, child_id, task_id, scene_id, prompt_level=0,
-                   owner="demo"):
+def create_session(session_code, child_id, task_id, scene_id, prompt_level=0):
     db = SessionLocal()
     try:
         s = models.TrainingSession(
             session_code=session_code, child_id=child_id, task_id=task_id,
-            scene_id=scene_id, prompt_level=prompt_level, status="running",
-            owner=owner)
+            scene_id=scene_id, prompt_level=prompt_level, status="running")
         db.add(s)
         db.commit()
         db.refresh(s)
@@ -138,13 +166,11 @@ def update_session(session_id, **kwargs):
         db.close()
 
 
-def list_recent_sessions(limit=20, owner=None):
+def list_recent_sessions(limit=20):
     db = SessionLocal()
     try:
-        q = db.query(models.TrainingSession)
-        if owner:
-            q = q.filter(models.TrainingSession.owner == owner)
-        return q.order_by(models.TrainingSession.id.desc()).limit(limit).all()
+        return db.query(models.TrainingSession).order_by(
+            models.TrainingSession.id.desc()).limit(limit).all()
     finally:
         db.close()
 
@@ -182,72 +208,38 @@ def add_vision_record(session_id, model_version_id=None, raw_result=None,
         db.close()
 
 
-def list_vision_records(limit=100, pending_only=False, owner=None):
+def list_vision_records(limit=100, pending_only=False):
     db = SessionLocal()
     try:
         q = db.query(models.VisionRecord).order_by(models.VisionRecord.id.desc())
-        if owner:
-            q = q.join(
-                models.TrainingSession,
-                models.VisionRecord.session_id == models.TrainingSession.id
-            ).filter(models.TrainingSession.owner == owner)
         if pending_only:
             reviewed = db.query(models.ManualReview.vision_record_id).subquery()
-            q = q.filter(models.VisionRecord.uncertainty.is_(True)).filter(
+            q = q.filter(models.VisionRecord.uncertain.is_(True)).filter(
                 ~models.VisionRecord.id.in_(reviewed))
         return q.limit(limit).all()
     finally:
         db.close()
 
 
-def increment_uncertainty(session_id):
-    """累加会话的不确定识别次数（人工确认页与统计用）。"""
-    db = SessionLocal()
-    try:
-        s = db.get(models.TrainingSession, session_id)
-        if s:
-            s.uncertainty_count = (s.uncertainty_count or 0) + 1
-            db.commit()
-    finally:
-        db.close()
-
-
-def add_prompt_record(session_id, prompt_level, reason=None):
-    """记录一次提示等级变更（人工/自动），可追溯。"""
-    db = SessionLocal()
-    try:
-        r = models.PromptRecord(
-            session_id=session_id, prompt_level=prompt_level, reason=reason)
-        db.add(r)
-        db.commit()
-        db.refresh(r)
-        return r
-    finally:
-        db.close()
-
-
-def get_model_version_id(name):
-    db = SessionLocal()
-    try:
-        m = db.query(models.ModelVersion).filter_by(name=name).first()
-        return m.id if m else None
-    finally:
-        db.close()
-
-
 def add_manual_review(vision_record_id, reviewer="家长", is_correct=True,
-                      corrected_result=None, note=None):
-    db = SessionLocal()
+                      corrected_result=None, note=None, db=None):
+    """新增人工确认。传 db 时不自行提交/关闭，供调用方放在同一事务里。"""
+    own = db is None
+    db = db or SessionLocal()
     try:
         r = models.ManualReview(
             vision_record_id=vision_record_id, reviewer=reviewer,
             is_correct=is_correct, corrected_result=corrected_result, note=note)
         db.add(r)
-        db.commit()
-        db.refresh(r)
+        if own:
+            db.commit()
+            db.refresh(r)
+        else:
+            db.flush()  # 取到 id，但提交交给外层事务
         return r
     finally:
-        db.close()
+        if own:
+            db.close()
 
 
 def list_manual_reviews(limit=100):
@@ -292,3 +284,89 @@ def list_model_versions():
         return db.query(models.ModelVersion).order_by(models.ModelVersion.id).all()
     finally:
         db.close()
+
+
+# ---------- 个体化档案（个体化适应） ----------
+def upsert_personal_profile(child_id, task_id, param_key, param_kind="numeric",
+                            samples=None, reviews=None, status="pending",
+                            confidence=0.0):
+    """新增或更新某个孩子×任务×参数的个体化档案。
+
+    task_id 为 task_definition.id（Integer）；纯逻辑 PersonalProfile 里的
+    字符串 task_id 由服务层通过 get_task_by_task_id 转换为主键 id 后传入。
+    """
+    db = SessionLocal()
+    try:
+        r = (db.query(models.PersonalProfile)
+             .filter_by(child_id=child_id, task_id=task_id, param_key=param_key)
+             .first())
+        if r is None:
+            r = models.PersonalProfile(child_id=child_id, task_id=task_id,
+                                       param_key=param_key)
+            db.add(r)
+        r.param_kind = param_kind
+        r.samples = list(samples or [])
+        r.reviews = list(reviews or [])
+        r.status = status
+        r.confidence = confidence
+        db.commit()
+        db.refresh(r)
+        return r
+    finally:
+        db.close()
+
+
+def get_personal_profile(child_id, task_id, param_key):
+    db = SessionLocal()
+    try:
+        return (db.query(models.PersonalProfile)
+                .filter_by(child_id=child_id, task_id=task_id,
+                           param_key=param_key)
+                .first())
+    finally:
+        db.close()
+
+
+def list_personal_profiles(child_id=None, task_id=None):
+    db = SessionLocal()
+    try:
+        q = db.query(models.PersonalProfile)
+        if child_id is not None:
+            q = q.filter(models.PersonalProfile.child_id == child_id)
+        if task_id is not None:
+            q = q.filter(models.PersonalProfile.task_id == task_id)
+        return q.order_by(models.PersonalProfile.id).all()
+    finally:
+        db.close()
+
+
+def sync_personal_profile_from_logic(profile, db=None):
+    """把纯逻辑 PersonalProfile 对象同步入库。
+
+    profile.task_id 约定为 task_definition.id（Integer），由调用方完成转换；
+    每个参数的 status/confidence 由 profile 实时计算后回填。
+    传 db 时不自行提交/关闭，供调用方放在同一事务里。
+    """
+    own = db is None
+    db = db or SessionLocal()
+    try:
+        for param_key, slot in profile._params.items():
+            row = (db.query(models.PersonalProfile)
+                   .filter_by(child_id=profile.child_id, task_id=profile.task_id,
+                              param_key=param_key)
+                   .first())
+            if row is None:
+                row = models.PersonalProfile(child_id=profile.child_id,
+                                             task_id=profile.task_id,
+                                             param_key=param_key)
+                db.add(row)
+            row.param_kind = PROFILE_PARAMS.get(param_key, {}).get("kind", "numeric")
+            row.samples = list(slot["samples"])
+            row.reviews = list(slot["reviews"])
+            row.status = profile.status(param_key)
+            row.confidence = profile.confidence(param_key)
+        if own:
+            db.commit()
+    finally:
+        if own:
+            db.close()

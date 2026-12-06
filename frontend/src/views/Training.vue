@@ -3,7 +3,16 @@
     <h2 class="page-title">训练操作</h2>
 
     <el-card shadow="never" class="block">
-      <template #header>今日推荐训练计划（根据历史完成情况自动生成）</template>
+      <template #header>
+        <div class="card-head">
+          <span>今日推荐训练计划</span>
+          <el-button v-if="plan.length" type="success" size="small" round
+                     :disabled="state === 'running' || state === 'paused'"
+                     @click="startRecommended">
+            按推荐开始训练（{{ planReps }} 轮）
+          </el-button>
+        </div>
+      </template>
       <div v-if="plan.length" class="plan-list">
         <div v-for="(p, i) in plan" :key="p.task_id" class="plan-item" @click="taskId = p.task_id">
           <span class="plan-no" :class="{ picked: taskId === p.task_id }">{{ i + 1 }}</span>
@@ -12,6 +21,7 @@
               {{ p.name }}
               <el-tag size="small" :type="kindType(p.kind)" effect="light">{{ kindText(p.kind) }}</el-tag>
               <span class="plan-rate">完成率 {{ (p.rate * 100).toFixed(0) }}%</span>
+              <el-tag size="small" type="warning" effect="plain" class="plan-reps">训练 {{ p.reps || 1 }} 次</el-tag>
             </div>
             <div class="plan-reason">{{ p.reason }}</div>
           </div>
@@ -43,7 +53,17 @@
             <el-option v-for="(label, i) in promptLabels" :key="i" :label="label" :value="i" />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="selectedTask && selectedTask.type === 'skill'" label="自定义物品候选">
+          <div class="cont-tags">
+            <el-tag v-for="c in containerCandidates" :key="c" size="small"
+                    :type="isCustomModel(c) ? 'success' : 'info'">
+              {{ c }}{{ isCustomModel(c) ? ' · 家庭自定义' : '' }}
+            </el-tag>
+          </div>
+        </el-form-item>
         <el-form-item>
+          <el-checkbox v-model="autoScreen" size="small" style="margin-right: 14px">自动弹出大屏</el-checkbox>
+          <el-button size="small" @click="openScreen">手动打开大屏</el-button>
           <el-button type="primary" @click="start" :disabled="state === 'running'">开始训练</el-button>
           <el-button @click="pause" :disabled="state !== 'running'">暂停</el-button>
           <el-button @click="resume" :disabled="state !== 'paused'">恢复</el-button>
@@ -64,23 +84,11 @@
       <template #header>实时识别状态</template>
       <template v-if="status && state !== 'idle'">
         <p>训练状态：<el-tag :type="stateType">{{ stateText }}</el-tag></p>
-
-        <!-- 提示功能：当前等级 + 实时提示语 + 家长手动调整 -->
-        <div v-if="state === 'running' || state === 'paused'"
-             class="prompt-box" :class="'lv' + (status.prompt_level || 0)">
-          <div class="prompt-head">
-            <span class="prompt-title">
-              当前提示：{{ status.prompt_label || promptLabels[status.prompt_level || 0] }}
-            </span>
-            <span class="prompt-count">已提示 {{ status.prompt_count || 0 }} 次</span>
-          </div>
-          <div class="prompt-text">{{ status.prompt_message || '等待训练开始' }}</div>
-          <div class="prompt-actions">
-            <el-button v-for="(label, i) in promptLabels" :key="i" size="small" round
-                       :type="(status.prompt_level || 0) === i ? 'primary' : ''"
-                       @click="changePrompt(i)">{{ label }}</el-button>
-          </div>
-        </div>
+        <p v-if="status.plan_mode" class="plan-progress">
+          方案进度：第 {{ (status.plan_index || 0) + 1 }}/{{ (status.plan_tasks || []).length }} 个动作
+          · {{ status.plan_results ? status.plan_results.length : 0 }}/{{ status.plan_total }} 轮
+          <el-progress :percentage="planPercent" :stroke-width="6" class="plan-bar" />
+        </p>
 
         <!-- 动作类任务 -->
         <template v-if="status.task_type !== 'skill'">
@@ -88,14 +96,18 @@
           <p>当前识别：{{ status.current_action || '无' }}
             <el-tag v-if="status.detected_now" type="success" size="small">已命中</el-tag>
           </p>
-          <p v-if="isInstantTarget">
-            识别进度：<b>{{ status.instant_count || 0 }} / {{ status.instant_required || 3 }}</b> 次
-          </p>
         </template>
 
         <!-- 生活技能类（多步骤）任务 -->
         <template v-else>
           <p v-if="status.target_object">目标物品：{{ status.target_object }}</p>
+          <p v-if="status.containers" class="cont-line">
+            自定义物品候选：
+            <el-tag v-for="c in status.containers" :key="c" size="small"
+                    :type="isCustomModel(c) ? 'success' : 'info'">
+              {{ c }}{{ isCustomModel(c) ? ' · 家庭自定义' : '' }}
+            </el-tag>
+          </p>
           <p>当前步骤：<b>{{ stepName(status.current_step) }}</b></p>
           <p>交互状态：{{ status.current_interaction }}</p>
           <div class="steps">
@@ -110,6 +122,7 @@
       </template>
       <template v-else>尚未开始训练</template>
     </el-card>
+
   </div>
 </template>
 
@@ -124,14 +137,15 @@ const plan = ref([])
 const taskId = ref('')
 const sceneId = ref('')
 const promptLevel = ref(0)
+const autoScreen = ref(true)
 const status = ref(null)
+const customModels = ref([])
 
 const KIND_TEXT = { strengthen: '需加强', consolidate: '巩固', new: '新动作', review: '复习' }
 const KIND_TYPE = { strengthen: 'danger', consolidate: 'warning', new: 'primary', review: 'info' }
 function kindText(k) { return KIND_TEXT[k] || k }
 function kindType(k) { return KIND_TYPE[k] || 'info' }
 const promptLabels = ['独立完成', '视觉提示', '语音提示', '动作示范', '家长协助']
-const INSTANT_ACTIONS = ['clap', 'clap_overhead', 'wave_left', 'wave_right', 'wave_both']
 const streamUrl = '/api/camera/stream'
 
 const STEP_MAP = {
@@ -142,10 +156,24 @@ const stepList = ['find_toy', 'approach_toy', 'pick_toy', 'move_toy', 'place_toy
 
 const actionTasks = computed(() => tasks.value.filter(t => t.type === 'action'))
 const skillTasks = computed(() => tasks.value.filter(t => t.type === 'skill'))
+const planReps = computed(() => plan.value.reduce((n, p) => n + (p.reps || 1), 0))
+const planPercent = computed(() => {
+  const s = status.value
+  if (!s || !s.plan_mode || !s.plan_total) return 0
+  return Math.min(100, Math.round((s.plan_results || []).length / s.plan_total * 100))
+})
 const state = computed(() => status.value ? status.value.state : 'idle')
 const cameraRunning = computed(() => status.value && status.value.camera && status.value.camera.running)
-const isInstantTarget = computed(() =>
-  !!(status.value && INSTANT_ACTIONS.includes(status.value.target_action)))
+const selectedTask = computed(() => tasks.value.find(t => t.task_id === taskId.value))
+const containerCandidates = computed(() => {
+  const t = selectedTask.value
+  if (!t || t.type !== 'skill') return []
+  const base = (t.params && t.params.containers) || []
+  const merged = [...base]
+  customModels.value.forEach(c => { if (!merged.includes(c)) merged.push(c) })
+  return merged
+})
+function isCustomModel(name) { return customModels.value.includes(name) }
 
 const stateMap = { idle: '空闲', running: '训练中', paused: '已暂停', done: '已完成', aborted: '已结束' }
 const stateText = computed(() => stateMap[state.value] || state.value)
@@ -162,16 +190,71 @@ async function loadBase() {
   if (scenes.value.length) sceneId.value = scenes.value[0].id
   // 默认选中推荐方案第一个动作（免手动选任务）
   if (plan.value.length && !taskId.value) taskId.value = plan.value[0].task_id
+  // 若从「报告」栏目按建议跳转过来，采用报告中推荐的动作序列
+  try {
+    const raw = sessionStorage.getItem('plan_task_ids')
+    if (raw) {
+      const ids = JSON.parse(raw)
+      if (Array.isArray(ids) && ids.length) {
+        plan.value = ids.map(id => plan.value.find(p => p.task_id === id)).filter(Boolean)
+        if (!plan.value.length) plan.value = ids.map(id => ({ task_id: id, name: id, kind: 'review', reason: '来自专业报告推荐' }))
+        taskId.value = plan.value[0].task_id
+        ElMessage.success('已采用报告中的训练建议')
+      }
+      sessionStorage.removeItem('plan_task_ids')
+    }
+  } catch (e) { console.warn(e) }
+  // 家庭自定义模型列表（训练完成后自动作为放置目标候选）
+  try {
+    const c = await api.calibrationModels()
+    customModels.value = (c.data.models || []).map(m => m.class_name)
+  } catch (e) { console.warn(e) }
 }
 async function refreshStatus() {
   try {
     const r = await api.trainingStatus()
+    const prev = status.value ? status.value.state : null
     status.value = r.data
+    const cur = r.data.state
+    // 训练结束（running/paused -> done/aborted）时提示到「报告」栏目查看专业报告
+    if ((prev === 'running' || prev === 'paused') &&
+        (cur === 'done' || cur === 'aborted') && r.data.session_id) {
+      ElMessage({ type: 'success', message: '训练结束，请到「报告」栏目查看本次专业分析报告', duration: 6000 })
+    }
   } catch (e) { console.warn(e) }
+}
+
+function openScreen() {
+  // 必须在用户点击的同步上下文里 window.open，否则会被浏览器弹窗拦截
+  const url = window.location.href.split('#')[0] + '#/training-screen'
+  const w = window.open(url, 'starcompanion_train_screen',
+    'width=1280,height=860,menubar=no,toolbar=no,location=no,status=no')
+  if (w) w.focus()
+}
+
+async function startRecommended() {
+  if (!plan.value.length) return
+  // 先异步拉起摄像头（大屏打开即刻有画面），再弹大屏，最后启动训练
+  try { await api.startCamera() } catch (e) { ElMessage.warning('摄像头启动失败，请检查设备连接') }
+  if (autoScreen.value) openScreen()
+  const task_ids = plan.value.map(p => p.task_id).filter(Boolean)
+  const reps = plan.value.map(p => p.reps || 1)
+  const r = await api.startPlan({
+    child_id: status.value && status.value.child_id,
+    scene_id: sceneId.value || null,
+    prompt_level: promptLevel.value,
+    hold_sec: 2.0,
+    task_ids,
+    reps,
+  })
+  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg || '已按今日推荐开始训练' })
+  refreshStatus()
 }
 
 async function start() {
   if (!taskId.value) { ElMessage.warning('请先选择训练任务'); return }
+  try { await api.startCamera() } catch (e) { ElMessage.warning('摄像头启动失败，请检查设备连接') }
+  if (autoScreen.value) openScreen()
   const r = await api.startTraining({
     task_id: taskId.value, scene_id: sceneId.value || null,
     prompt_level: promptLevel.value, hold_sec: 2.0,
@@ -179,15 +262,14 @@ async function start() {
   ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
   refreshStatus()
 }
-async function pause() { await api.pauseTraining(); refreshStatus() }
-async function resume() { await api.resumeTraining(); refreshStatus() }
-async function stop() { await api.stopTraining(); refreshStatus() }
-
-async function changePrompt(level) {
-  const r = await api.setPrompt({ level })
-  if (!r.data.ok) ElMessage.warning(r.data.msg || '调整失败')
-  else ElMessage.success(r.data.message || '提示等级已更新')
-  refreshStatus()
+async function pause() {
+  const r = await api.pauseTraining(); ElMessage.success(r.data.msg || '已暂停训练'); refreshStatus()
+}
+async function resume() {
+  const r = await api.resumeTraining(); ElMessage.success(r.data.msg || '已继续训练'); refreshStatus()
+}
+async function stop() {
+  const r = await api.stopTraining(); ElMessage.success(r.data.msg || '训练已结束，报告已生成'); refreshStatus()
 }
 
 onMounted(async () => {
@@ -220,7 +302,13 @@ setInterval(refreshStatus, 2000)
 .plan-info { flex: 1; }
 .plan-name { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .plan-rate { color: #8a91a6; font-size: 12px; font-weight: 400; }
+.plan-reps { margin-left: 4px; }
+.plan-progress { color: #4b5568; font-size: 13px; }
+.plan-bar { margin-top: 6px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .plan-reason { color: #8a91a6; font-size: 13px; margin-top: 3px; }
+.cont-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.cont-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
 .video-wrap { display: flex; justify-content: center; }
 .video {
   width: 100%; max-width: 640px; border-radius: 14px; background: #000;
@@ -242,20 +330,10 @@ setInterval(refreshStatus, 2000)
   background: var(--primary-grad); color: #fff; font-weight: 600;
   box-shadow: 0 4px 12px rgba(11, 99, 206, 0.28);
 }
-.prompt-box {
-  margin: 12px 0 14px; padding: 14px 16px; border-radius: 12px;
-  background: #fffaf0; border: 1px solid #f4e3b8;
-}
-.prompt-box.lv0 { background: #f6f9fd; border-color: #e2eaf5; }
-.prompt-head {
-  display: flex; justify-content: space-between; align-items: center;
-  margin-bottom: 6px;
-}
-.prompt-title { font-weight: 600; font-size: 14px; color: #8a6d1f; }
-.prompt-box.lv0 .prompt-title { color: #4a5a72; }
-.prompt-count { font-size: 12px; color: #a89a74; }
-.prompt-text { font-size: 14px; line-height: 1.6; color: #6b5a2c; }
-.prompt-box.lv0 .prompt-text { color: #475467; }
-.prompt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.prompt-actions .el-button { margin-left: 0; }
+.report-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.report-task { font-size: 17px; font-weight: 600; color: #1f2430; }
+.report-desc { margin-bottom: 6px; }
+.report-block { margin-top: 14px; }
+.report-subtitle { font-size: 14px; font-weight: 600; color: #344054; margin-bottom: 6px; }
+.report-text { color: #5b6480; line-height: 1.7; font-size: 14px; margin: 0; }
 </style>

@@ -26,38 +26,27 @@ if VISION_DIR not in sys.path:
 
 import action_engine  # noqa: E402
 from behavior_sequence import BehaviorFSM  # noqa: E402
-from clap_core import ClapCounter, clap_check  # noqa: E402
 from interaction_detector import InteractionDetector  # noqa: E402
+
+from core.personalization import (  # noqa: E402
+    PersonalProfile, effective_params, adapt_action_for_hand,
+    scale_threshold,
+)
 
 from database import crud  # noqa: E402
 from services import tts  # noqa: E402
 from services.camera_service import camera  # noqa: E402
 from services.vision_events import make_event, events  # noqa: E402
 
-DEFAULT_HOLD_SEC = 2.0
+DEFAULT_HOLD_SEC = 1.5
+
+# 保持判定的抖动容差：连续 miss 超过该秒数才重置计时，
+# 避免关键点轻微抖动导致"做对了却永远完不成"
+MISS_TOLERANCE_SEC = 0.4
 
 # 瞬时动作：用「原始关键点」识别（平滑会抹掉拍手这种瞬间合掌的峰值）
 # 持续动作（举手等）：仍用「平滑关键点」，配合 hold_sec 防抖更稳
 INSTANT_ACTIONS = {"clap", "clap_overhead", "wave_left", "wave_right", "wave_both"}
-
-# 瞬时动作需要完成的次数（拍手/挥动是连续事件，不能要求"保持2秒"）
-INSTANT_TARGET_COUNT = 3
-# 无进展超过该秒数，自动提升一级提示
-PROMPT_INTERVAL = 8.0
-PROMPT_LABELS = ["独立完成", "视觉提示", "语音提示", "动作示范", "家长协助"]
-PROMPT_TEXTS = {
-    0: "独立完成：请孩子自己尝试完成动作",
-    1: "视觉提示：看图片/手势提示，跟着做",
-    2: "语音提示：听语音指令，跟我一起做",
-    3: "动作示范：看老师示范动作，模仿完成",
-    4: "家长协助：请家长手把手协助孩子完成",
-}
-
-try:
-    _ACTIONS = action_engine.load_actions()
-except Exception:
-    _ACTIONS = None
-_ACTION_NAME = {a["id"]: a.get("name", a["id"]) for a in (_ACTIONS or [])}
 
 STEP_NAMES_CN = {
     "find_toy": "寻找玩具",
@@ -74,6 +63,16 @@ _NEXT_STEP = {
     "pick_toy": "move_toy",
     "move_toy": "place_toy",
 }
+
+
+def _custom_model_classes():
+    """扫描已训练的家庭自定义模型类名（vision/models/custom_*.pt）。"""
+    models_dir = os.path.join(ROOT, "vision", "models")
+    if not os.path.isdir(models_dir):
+        return []
+    return [fn[len("custom_"):-len(".pt")]
+            for fn in sorted(os.listdir(models_dir))
+            if fn.startswith("custom_") and fn.endswith(".pt")]
 
 
 class TrainingService:
@@ -99,26 +98,12 @@ class TrainingService:
         self._stop_flag = threading.Event()
         self._pause_flag = threading.Event()
         self.message = ""
-        self.owner = "demo"          # 当前训练所属账号（数据隔离）
         # action 任务状态
         self.hold_start = None
         self.detected_now = False
         self.current_action = None
-        self.instant_count = 0       # 瞬时动作已完成次数（拍手等）
-        self.instant_required = INSTANT_TARGET_COUNT
-        self._clap = None            # 拍手计数器（ClapCounter）
-        self._last_instant_hit = 0.0
-        self._instant_active = False
-        # 提示功能状态
-        self.prompt_level = 0
-        self.prompt_message = ""
-        self.prompt_count = 0
-        self.last_progress_time = 0.0
-        self.last_prompt_time = 0.0
-        # 视觉结果入库节流
-        self.model_version_id = None
-        self._last_vision_time = 0.0
-        self._last_vision_key = None
+        self.action_frames = 0      # 检测总帧数（用于置信度统计）
+        self.action_hits = 0        # 目标动作命中帧数
         # skill 任务状态
         self.skill = None
         self.current_step = None
@@ -134,15 +119,17 @@ class TrainingService:
         self.plan_scene_id = None
         self.plan_prompt_level = 0
         self.plan_hold_sec = DEFAULT_HOLD_SEC
+        # 个体化适应状态
+        self.personal_profile = None   # PersonalProfile（纯逻辑对象）
+        self.effective = {}            # 有效个体化参数 {param_key: value}
 
     # ---------- 对外接口 ----------
     def start(self, task_id, child_id=None, scene_id=None, prompt_level=0,
-              hold_sec=DEFAULT_HOLD_SEC, owner="demo"):
+              hold_sec=DEFAULT_HOLD_SEC):
         if self.state == "running":
             return {"ok": False, "msg": "已有训练在进行中，请先结束"}
 
         self.plan_mode = False
-        self.owner = owner or "demo"
 
         task = crud.get_task_by_task_id(task_id)
         if task is None:
@@ -152,11 +139,9 @@ class TrainingService:
         if not cam_ok["ok"]:
             return {"ok": False, "msg": cam_ok["msg"]}
 
-        children = crud.list_children(self.owner)
+        children = crud.list_children()
         if child_id is None and children:
             child_id = children[0].id
-        if child_id is None:
-            child_id = crud.get_or_create_child(owner=self.owner).id
         if scene_id is None:
             scenes = crud.list_scenes()
             if scenes:
@@ -164,8 +149,11 @@ class TrainingService:
 
         session_code = uuid.uuid4().hex[:16]
         session = crud.create_session(session_code, child_id, task.id,
-                                      scene_id, prompt_level,
-                                      owner=self.owner)
+                                      scene_id, prompt_level)
+        try:
+            camera.start_recording(session_code)
+        except Exception:
+            pass
         self.session_id = session.id
         self.session_code = session_code
         self.task = task
@@ -178,18 +166,23 @@ class TrainingService:
         self.skill = None
         self.current_step = None
         self.completed_steps = []
+        self._load_personalization()
         self._stop_flag.clear()
         self._pause_flag.clear()
-        self._reset_task_state(prompt_level)
-        self.model_version_id = crud.get_model_version_id("pose_landmarker")
 
         # skill 任务：加载 YOLO 模型并初始化 FSM
         if task.type == "skill":
             target = self.task_params.get("target", "bottle")
-            containers = self.task_params.get(
-                "containers", ["book", "cup", "remote", "bowl"])
+            containers = list(self.task_params.get(
+                "containers", ["book", "cup", "remote", "bowl"]))
+            # 自动纳入已训练的家庭自定义模型（custom_<name>.pt -> name）
+            # 作为放置目标候选，训练完成即可用，无需手动改配置
+            for _cls in _custom_model_classes():
+                if _cls not in containers:
+                    containers.append(_cls)
             self.skill = {
-                "fsm": BehaviorFSM(),
+                "fsm": BehaviorFSM(
+                    timeout_scale=self.effective.get("hold_sec_scale", 1.0)),
                 "inter": None,
                 "target": target,
                 "containers": containers,
@@ -204,20 +197,22 @@ class TrainingService:
 
         # 语音播报指令（异步，不阻塞）
         if task.type == "skill":
-            tts.speak("训练开始，请找到目标玩具")
+            tts.speak("我们开始啦，先找到目标玩具哦")
         else:
-            tts.speak(f"训练开始，请做动作：{task.name}")
+            tts.speak(f"我们开始啦，来做{task.name}吧")
 
         return {"ok": True, "msg": self.message, "session_id": self.session_id,
                 "session_code": session_code}
 
     def start_plan(self, task_ids, child_id=None, scene_id=None, prompt_level=0,
-                   hold_sec=DEFAULT_HOLD_SEC, owner="demo"):
-        """方案模式：依次连续训练多个动作，练完一个自动进入下一个。"""
+                   hold_sec=DEFAULT_HOLD_SEC, reps=None):
+        """方案模式：依次连续训练多个动作，练完一个自动进入下一个。
+
+        reps：每个动作要练的轮次（与 task_ids 等长；缺省每动作 1 轮）。
+        语音按「第几个动作 · 第几轮」逐轮播报，无需家长手动选动作。
+        """
         if self.state == "running":
             return {"ok": False, "msg": "已有训练在进行中，请先结束"}
-
-        self.owner = owner or "demo"
 
         tasks = []
         for tid in task_ids:
@@ -228,15 +223,23 @@ class TrainingService:
         if not tasks:
             return {"ok": False, "msg": "训练方案为空"}
 
+        rep_list = []
+        for i in range(len(tasks)):
+            n = 1
+            if reps and i < len(reps):
+                try:
+                    n = max(1, min(10, int(reps[i])))
+                except (TypeError, ValueError):
+                    n = 1
+            rep_list.append(n)
+
         cam_ok = camera.start()
         if not cam_ok["ok"]:
             return {"ok": False, "msg": cam_ok["msg"]}
 
-        children = crud.list_children(self.owner)
+        children = crud.list_children()
         if child_id is None and children:
             child_id = children[0].id
-        if child_id is None:
-            child_id = crud.get_or_create_child(owner=self.owner).id
         if scene_id is None:
             scenes = crud.list_scenes()
             if scenes:
@@ -244,7 +247,8 @@ class TrainingService:
 
         self.plan_mode = True
         self.plan_tasks = [t.task_id for t in tasks]
-        self.plan_total = len(tasks)
+        self.plan_reps = rep_list
+        self.plan_total = sum(rep_list)  # 总轮次（用于状态展示）
         self.plan_index = 0
         self.plan_results = []
         self.plan_child_id = child_id
@@ -255,49 +259,63 @@ class TrainingService:
         self.message = f"开始训练方案（共 {len(tasks)} 个动作）"
         self._stop_flag.clear()
         self._pause_flag.clear()
-        self.task = None
-        self.task_params = None
-        self._reset_task_state(prompt_level)
-        self.model_version_id = crud.get_model_version_id("pose_landmarker")
 
         self.thread = threading.Thread(target=self._run_plan, daemon=True)
         self.thread.start()
 
-        tts.speak(f"今天共 {len(tasks)} 个训练动作，我们开始吧")
-        return {"ok": True, "msg": self.message, "plan_total": len(tasks)}
+        tts.speak(f"今天有 {len(tasks)} 个小任务，共 {self.plan_total} 轮，我们开始吧")
+        return {"ok": True, "msg": self.message,
+                "plan_total": self.plan_total, "plan_tasks": len(tasks)}
 
     def _run_plan(self):
+        round_no = 0
         for i, tid in enumerate(self.plan_tasks):
             if self._stop_flag.is_set():
                 break
-            self.plan_index = i
             task = crud.get_task_by_task_id(tid)
             if task is None:
                 self.plan_results.append({"task_id": tid, "completed": False})
                 continue
-            self._setup_single(task, self.plan_child_id, self.plan_scene_id,
-                               self.plan_prompt_level, self.plan_hold_sec)
-            tts.speak(f"第 {i + 1} 个动作，{task.name}")
-            # 单个动作：练到完成（或中途被停止）
-            ok = self._run_action()
-            self.plan_results.append({"task_id": tid, "completed": ok})
+            reps = self.plan_reps[i] if i < len(self.plan_reps) else 1
+            for r in range(reps):
+                if self._stop_flag.is_set():
+                    break
+                self.plan_index = i
+                round_no += 1
+                self._setup_single(task, self.plan_child_id, self.plan_scene_id,
+                                   self.plan_prompt_level, self.plan_hold_sec)
+                if reps > 1:
+                    tts.speak(f"第 {i + 1} 个动作，{task.name}，第 {r + 1} 轮，共 {reps} 轮，准备好咯")
+                else:
+                    tts.speak(f"第 {i + 1} 个，{task.name}，准备好咯")
+                self.message = f"训练方案：第 {i+1}/{len(self.plan_tasks)} 个动作 · 第 {r+1}/{reps} 轮"
+                # 单个动作：练到完成（或中途被停止）
+                ok = self._run_action()
+                self.plan_results.append({"task_id": tid, "completed": ok,
+                                          "round": r + 1})
+                if ok and r + 1 < reps:
+                    tts.speak("做得好，我们再来一次")
         self._finish_plan()
 
     def _finish_plan(self, completed=True):
         done_count = sum(1 for r in self.plan_results if r["completed"])
         self.state = "done" if completed else "aborted"
-        self.message = f"训练方案完成：{done_count}/{len(self.plan_results)} 个动作完成"
+        self.message = f"训练方案完成：{done_count}/{len(self.plan_results)} 轮完成（共 {len(self.plan_tasks)} 个动作）"
         events.add(make_event("plan_finished", self.message, time.time(),
                               details={"results": self.plan_results}))
         tts.speak(f"今天的训练结束啦，完成了 {done_count} 个动作，真棒！")
         self.plan_mode = False
+        # 方案模式：每个动作是一个独立 session，已在 _finish 中各自生成报告
 
     def _setup_single(self, task, child_id, scene_id, prompt_level, hold_sec):
         """为单个动作创建 session 并初始化状态（单任务模式与方案模式共用）。"""
         session_code = uuid.uuid4().hex[:16]
         session = crud.create_session(session_code, child_id, task.id,
-                                      scene_id, prompt_level,
-                                      owner=self.owner)
+                                      scene_id, prompt_level)
+        try:
+            camera.start_recording(session_code)
+        except Exception:
+            pass
         self.session_id = session.id
         self.session_code = session_code
         self.task = task
@@ -309,14 +327,20 @@ class TrainingService:
         self.skill = None
         self.current_step = None
         self.completed_steps = []
-        self._reset_task_state(prompt_level)
+        self._load_personalization()
 
         if task.type == "skill":
             target = self.task_params.get("target", "bottle")
-            containers = self.task_params.get(
-                "containers", ["book", "cup", "remote", "bowl"])
+            containers = list(self.task_params.get(
+                "containers", ["book", "cup", "remote", "bowl"]))
+            # 自动纳入已训练的家庭自定义模型（custom_<name>.pt -> name）
+            # 作为放置目标候选，训练完成即可用，无需手动改配置
+            for _cls in _custom_model_classes():
+                if _cls not in containers:
+                    containers.append(_cls)
             self.skill = {
-                "fsm": BehaviorFSM(),
+                "fsm": BehaviorFSM(
+                    timeout_scale=self.effective.get("hold_sec_scale", 1.0)),
                 "inter": None,
                 "target": target,
                 "containers": containers,
@@ -325,109 +349,52 @@ class TrainingService:
                 "prev_uncertain": 0,
             }
 
-    # ---------- 提示等级 ----------
-    def _reset_task_state(self, prompt_level):
-        """开始/切换单个任务时，重置瞬时动作计数与提示计时。"""
-        self.current_action = None
-        self.instant_count = 0
-        self.instant_required = INSTANT_TARGET_COUNT
-        self._last_instant_hit = 0.0
-        self._instant_active = False
-        target = self.task_params.get("action_id") if self.task_params else None
-        self._clap = ClapCounter() if target == "clap" else None
-        self.prompt_level = max(0, min(4, int(prompt_level or 0)))
-        self.prompt_count = 0
-        self.prompt_message = self._prompt_text(self.prompt_level)
-        now = time.time()
-        self.last_progress_time = now
-        self.last_prompt_time = now
-        self._last_vision_time = 0.0
-        self._last_vision_key = None
+    def _load_personalization(self):
+        """从数据库加载当前孩子×任务的个体化档案，计算有效参数。
 
-    def _prompt_text(self, level):
-        name = self.task.name if self.task else ""
-        base = PROMPT_TEXTS.get(level, "")
-        if name:
-            return f"{base}（目标：{name}）"
-        return base
-
-    def _apply_prompt(self, level, reason=None):
-        """应用一个提示等级：记录、语音播报（2级以上）并推送事件。"""
-        level = max(0, min(4, int(level)))
-        self.prompt_level = level
-        self.prompt_message = self._prompt_text(level)
-        self.last_prompt_time = time.time()
-        self.prompt_count += 1
-        if self.session_id:
-            crud.add_prompt_record(self.session_id, level, reason)
-            crud.update_session(self.session_id, prompt_level=level)
-        events.add(make_event(
-            "prompt_issued", self.prompt_message, time.time(),
-            session_id=self.session_id,
-            details={"level": level, "label": PROMPT_LABELS[level],
-                     "reason": reason}))
-        if level >= 2:
-            tts.speak(self.prompt_message)
-        return {"ok": True, "level": level, "message": self.prompt_message}
-
-    def set_prompt_level(self, level, reason=None):
-        """家长在训练中手动调整提示等级（0-4）。"""
-        if self.state not in ("running", "paused"):
-            return {"ok": False, "msg": "当前没有进行中的训练"}
-        if not isinstance(level, int) or not 0 <= level <= 4:
-            return {"ok": False, "msg": "提示等级需在 0-4 之间"}
-        return self._apply_prompt(level, reason or "家长手动调整提示等级")
-
-    def _maybe_escalate_prompt(self, now):
-        """长时间无进展时自动提升一级提示（只增不减，并写入记录）。"""
-        if self.state != "running":
-            return
-        if now - self.last_progress_time < PROMPT_INTERVAL:
-            return
-        if now - self.last_prompt_time < PROMPT_INTERVAL:
-            return
-        if self.prompt_level >= 4:
-            self.last_prompt_time = now
-            return
-        self._apply_prompt(
-            self.prompt_level + 1,
-            f"超过 {int(PROMPT_INTERVAL)} 秒无进展，自动提升提示等级")
-
-    # ---------- 视觉结果入库 ----------
-    def _record_vision(self, detected_actions, confidence, uncertain,
-                       reason=None, extra=None):
-        """把 AI 识别结果写入 vision_result（节流，避免每帧刷库）。
-
-        不确定记录会进入人工确认页；原始结果不会被人工确认覆盖。"""
+        数据不足或加载失败时退化为「固定标准」（effective 为空），
+        个体化只会在多次训练 + 人工审核积累足够样本后才生效。
+        """
+        self.personal_profile = None
+        self.effective = {}
         if not self.session_id:
             return
-        now = time.time()
-        key = ("u", reason) if uncertain else ("d", tuple(detected_actions or []))
-        min_gap = 1.5 if uncertain else 3.0
-        if now - self._last_vision_time < min_gap:
-            return
-        if not uncertain and key == self._last_vision_key:
-            return
-        raw = {
-            "task": self.task.name if self.task else None,
-            "target_action": (self.task_params or {}).get("action_id"),
-            "detected_actions": list(detected_actions or []),
-            "detected": not uncertain,
-        }
-        if extra:
-            raw.update(extra)
-        crud.add_vision_record(
-            self.session_id, model_version_id=self.model_version_id,
-            raw_result=raw, confidence=confidence, uncertainty=uncertain,
-            uncertainty_reason=reason)
-        if uncertain:
-            crud.increment_uncertainty(self.session_id)
-        self._last_vision_time = now
-        self._last_vision_key = key
+        try:
+            s = crud.get_session(self.session_id)
+            if not s or s.child_id is None or s.task_id is None:
+                return
+            rows = crud.list_personal_profiles(child_id=s.child_id,
+                                               task_id=s.task_id)
+            if not rows:
+                return
+            profile = PersonalProfile(s.child_id, s.task_id)
+            for r in rows:
+                profile.set_slot(r.param_key, r.samples, r.reviews)
+            self.personal_profile = profile
+            self.effective = effective_params(profile)
+        except Exception as e:  # 个体化失败不阻断训练
+            self.personal_profile = None
+            self.effective = {}
+            print(f"[个体化] 档案加载失败，回退固定标准: {e}")
 
-    @staticmethod
-    def _action_names(ids):
-        return "、".join(_ACTION_NAME.get(i, i) for i in ids)
+    def _record_personalization(self, completed, elapsed):
+        """训练结束时把本次观察写回个体化档案（逐步建立参考范围）。
+
+        仅在「完成」时记录完成用时，作为 hold_sec_scale 的观察样本：
+        observed = 完成总用时 / 基准保持时长（越大=动作越慢）。
+        初期样本处于 pending 不生效，多次后才收敛为有效缩放系数。
+        """
+        if not self.personal_profile or not completed:
+            return
+        try:
+            base = max(self.hold_sec, 0.5)
+            observed = elapsed / base
+            # 钳制到 hold_sec_scale 的合理区间，避免偶发长时间磨蹭污染参考范围
+            observed = min(max(observed, 0.5), 4.0)
+            self.personal_profile.record("hold_sec_scale", round(observed, 3))
+            crud.sync_personal_profile_from_logic(self.personal_profile)
+        except Exception as e:
+            print(f"[个体化] 观察写回失败: {e}")
 
     def pause(self):
         if self.state != "running":
@@ -458,14 +425,19 @@ class TrainingService:
             self.thread = None
         if self.plan_mode:
             self._finish_plan(completed=False)
-            return {"ok": True, "msg": "训练方案已结束"}
-        if self.task and self.task.type == "skill":
+        elif self.task and self.task.type == "skill":
             self._finish_skill(completed=False)
         else:
             self._finish(completed=False)
-        return {"ok": True, "msg": "训练已结束"}
+        # 训练结束必须释放摄像头，否则一直占用（影响下次启动与别的程序）
+        camera_status = camera.stop()
+        self._device_feedback(False)  # P2-16：训练状态结束时熄灭 LED
+        return {"ok": True, "msg": "训练已结束", "camera": camera_status}
 
     def status(self):
+        containers = None
+        if self.task and self.task.type == "skill" and self.skill:
+            containers = self.skill["containers"]
         return {
             "state": self.state,
             "session_id": self.session_id,
@@ -474,14 +446,10 @@ class TrainingService:
             "task_type": self.task.type if self.task else None,
             "target_action": self.task_params.get("action_id") if self.task_params else None,
             "target_object": self.task_params.get("target") if self.task_params else None,
+            "containers": containers,
+            "custom_models": _custom_model_classes(),
             "detected_now": self.detected_now,
             "current_action": self.current_action,
-            "instant_count": self.instant_count,
-            "instant_required": self.instant_required,
-            "prompt_level": self.prompt_level,
-            "prompt_label": PROMPT_LABELS[self.prompt_level],
-            "prompt_message": self.prompt_message,
-            "prompt_count": self.prompt_count,
             "current_step": self.current_step,
             "current_interaction": self.current_interaction,
             "completed_steps": self.completed_steps,
@@ -497,106 +465,88 @@ class TrainingService:
 
     # ---------- 动作类任务 ----------
     def _run_action(self):
-        """训练单个动作直到完成或停止，返回是否完成（供方案模式循环调用）。
-
-        完成判定：
-        - 持续动作（举手等）：目标姿态保持 hold_sec 秒；
-        - 拍手：用 ClapCounter 计数，完成 INSTANT_TARGET_COUNT 次；
-        - 其他瞬时动作（挥动等）：按上升沿计数，完成 INSTANT_TARGET_COUNT 次。
-        """
-        target_action = self.task_params.get("action_id")
+        """训练单个动作直到完成或停止，返回是否完成（供方案模式循环调用）。"""
+        # ---- 个体化适应：惯用手镜像 + 保持时长/幅度/速度缩放 ----
+        orig_action = self.task_params.get("action_id")
+        hand = self.effective.get("preferred_hand", "unknown")
+        target_action = adapt_action_for_hand(orig_action, hand)
+        hold_scale = self.effective.get("hold_sec_scale", 1.0)
+        effective_hold = scale_threshold(self.hold_sec, hold_scale)
+        amplitude_scale = self.effective.get("amplitude_scale", 1.0)
+        speed_scale = self.effective.get("speed_scale", 1.0)
+        if target_action != orig_action:
+            self.message = (f"开始训练：{self.task.name}"
+                            f"（个体化：{orig_action}→{target_action}）")
         instant = target_action in INSTANT_ACTIONS
-        is_clap = target_action == "clap" and self._clap is not None
+        # 所有动作统一用有状态检测器：
+        # - allowed 白名单：训练"举左手"时只检测举左手，摸头等相似动作不参与；
+        # - protect 保护：目标动作不被其他动作的 excludes 压制；
+        # - 稳定性确认：连续几帧命中才算数，避免单帧抖动误记录；
+        # - clap 的骤降防伪由 ActionTracker 内部保留。
+        target_set = {target_action} if target_action else None
+        tracker = action_engine.ActionTracker(
+            amplitude_scale=amplitude_scale,
+            speed_scale=speed_scale,
+            allowed=target_set,
+            protect=target_set,
+        )
+        miss_since = None  # 最近一次 miss 的起始时间（用于抖动容差）
+        self.action_frames = 0      # 每个动作重新统计命中率（置信度）
+        self.action_hits = 0
+        self.action_score_sum = 0.0  # 连续置信度累计（规则裕量）
+        self.action_score_frames = 0
+        last_frame_id = None
         while not self._stop_flag.is_set():
             if self._pause_flag.is_set():
                 time.sleep(0.1)
                 continue
-            smoothed, raw = camera.get_landmarks()
+            det = camera.get_detection()
+            # 轮询比摄像头快时，同一帧只消费一次，避免命中率/保持时长被重复累计
+            if det["frame_id"] == last_frame_id:
+                time.sleep(0.01)
+                continue
+            last_frame_id = det["frame_id"]
+            hands = det["hands"]
+            smoothed, raw = det["lms"], det["raw"]
             now = time.time()
             lms = raw if instant else smoothed
             if not lms:
                 self.detected_now = False
                 self.hold_start = None
-                self._record_vision([], 0.0, True,
-                                    "未检测到人体姿态或关键点不可靠")
-                self._maybe_escalate_prompt(now)
+                miss_since = now
                 time.sleep(0.05)
                 continue
-
-            if is_clap:
-                contact, ratio = clap_check(lms, self._clap.contact)
-                if contact is None:
-                    self.detected_now = False
-                    self._record_vision([], 0.0, True,
-                                        "手部关键点不可靠，无法判断拍手")
-                    self._maybe_escalate_prompt(now)
-                    time.sleep(0.05)
-                    continue
-                if self._clap.update(ratio, contact, now):
-                    self.instant_count += 1
-                    self.detected_now = True
-                    self.last_progress_time = now
-                    self._record_vision(
-                        ["clap"], round(max(0.6, 1 - ratio), 2), False,
-                        extra={"ratio": round(ratio, 3),
-                               "count": self.instant_count})
-                    events.add(make_event(
-                        "action_detected",
-                        f"拍手 {self.instant_count}/{self.instant_required}",
-                        now, session_id=self.session_id))
-                    if self.instant_count >= self.instant_required:
-                        self._finish(completed=True)
-                        return True
-                else:
-                    self.detected_now = False
-                self.current_action = "clap" if contact else None
-                self._maybe_escalate_prompt(now)
-                time.sleep(0.03)
-                continue
-
             try:
-                hits = action_engine.detect_actions(lms, _ACTIONS)
+                hits = tracker.detect(lms, now, hands=hands,
+                                      frame_id=det["frame_id"])
             except Exception:
                 hits = []
             self.current_action = hits[0] if hits else None
             hit = target_action in hits
+            self.action_frames += 1
+            if hit:
+                self.action_hits += 1
+                sc = tracker.last_scores.get(target_action)
+                if sc is not None:
+                    self.action_score_sum += float(sc)
+                    self.action_score_frames += 1
             if hit:
                 self.detected_now = True
-                self.last_progress_time = now
-                if instant:
-                    # 上升沿计数：分开后再做下一次才算，防按住刷次数
-                    if not self._instant_active:
-                        self._instant_active = True
-                        self.instant_count += 1
-                        self._record_vision(
-                            hits, 0.9, False,
-                            extra={"count": self.instant_count})
-                        events.add(make_event(
-                            "action_detected",
-                            f"{self.task.name} {self.instant_count}/"
-                            f"{self.instant_required}",
-                            now, session_id=self.session_id))
-                        if self.instant_count >= self.instant_required:
-                            self._finish(completed=True)
-                            return True
-                else:
-                    if self.hold_start is None:
-                        self.hold_start = now
-                    self._record_vision(hits, 1.0, False)
-                    if now - self.hold_start >= self.hold_sec:
-                        self._finish(completed=True)
-                        return True
+                miss_since = None
+                if self.hold_start is None:
+                    self.hold_start = now
+                if now - self.hold_start >= effective_hold:
+                    self._finish(completed=True)
+                    return True
             else:
                 self.detected_now = False
-                self.hold_start = None
-                self._instant_active = False
-                if hits:
-                    self._record_vision(
-                        hits, 0.5, True,
-                        f"识别到其他动作而非目标动作：{self._action_names(hits[:2])}")
-                else:
-                    self._record_vision([], 0.3, True, "未识别到有效动作")
-            self._maybe_escalate_prompt(now)
+                # 容差：短暂 miss（< MISS_TOLERANCE_SEC）不重置计时，
+                # 只有连续 miss 超过容差才重新计时
+                if miss_since is None:
+                    miss_since = now
+                elif now - miss_since > MISS_TOLERANCE_SEC:
+                    self.hold_start = None
+                    miss_since = now
             time.sleep(0.05)
         return False
 
@@ -610,12 +560,24 @@ class TrainingService:
             self._finish_skill(completed=False)
             return
         skill = self.skill
+        object_detector.reset_tracking()  # 新训练重新编号，避免沿用上次 ID
+        # 家庭个性化：加载目标物/放置目标对应的自定义模型（可多个并存）
+        for _cname in list(skill["containers"]) + [skill["target"]]:
+            if object_detector.has_custom_model(_cname):
+                if object_detector.load_custom_model(_cname):
+                    print(f"[skill] 已加载家庭自定义模型: {_cname}")
         fsm = skill["fsm"]
+        last_frame_id = None
         while not self._stop_flag.is_set():
             if self._pause_flag.is_set():
                 time.sleep(0.1)
                 continue
 
+            det = camera.get_detection()
+            if det["frame_id"] == last_frame_id:
+                time.sleep(0.01)
+                continue
+            last_frame_id = det["frame_id"]
             frame = camera.get_raw_frame()
             now = time.time()
             if frame is None:
@@ -625,7 +587,7 @@ class TrainingService:
 
             # YOLO 物品检测
             try:
-                detections = object_detector.detect_objects(frame, conf=0.35)
+                detections = object_detector.track_objects(frame, conf=0.35)
             except Exception:
                 detections = []
 
@@ -639,12 +601,16 @@ class TrainingService:
 
             # 人-物交互状态
             interaction = "uncertain"
-            _smoothed, raw_lms = camera.get_landmarks()
+            raw_lms = det["raw"]
             if raw_lms is not None:
                 if skill["inter"] is None:
-                    skill["inter"] = InteractionDetector(skill["target"], fw, fh)
+                    # 个体化：传入孩子惯用手，优先追踪该手
+                    skill["inter"] = InteractionDetector(
+                        skill["target"], fw, fh,
+                        preferred_hand=self.effective.get(
+                            "preferred_hand", "unknown"))
                 interaction, _ev, _ch = skill["inter"].update(
-                    raw_lms, detections, now)
+                    raw_lms, detections, now, hands=det["hands"])
 
             if not skill["started"]:
                 skill["started"] = True
@@ -658,14 +624,7 @@ class TrainingService:
             self.current_interaction = interaction
             self.completed_steps = list(st["completed_steps"])
 
-            if interaction == "uncertain":
-                self._record_vision(
-                    [], 0.3, True, "人-物交互状态不确定，需人工确认",
-                    extra={"interaction": interaction,
-                           "step": st["current_step"]})
-
             self._record_skill_events(st, now)
-            self._maybe_escalate_prompt(now)
 
             if st["status"] == "done":
                 self._finish_skill(completed=True)
@@ -676,20 +635,19 @@ class TrainingService:
         skill = self.skill
         cur = set(st["completed_steps"])
         for step in cur - skill["prev_completed"]:
-            self.last_progress_time = now
+            step_conf = (getattr(skill["inter"], "confidence", 0.0)
+                         if skill.get("inter") else 0.0)
             events.add(make_event(
                 "step_completed", STEP_NAMES_CN.get(step, step), now,
-                task_step=step, confidence=1.0, session_id=self.session_id))
-            self._record_vision(
-                [], 1.0, False,
-                extra={"step": step, "step_name": STEP_NAMES_CN.get(step, step)})
+                task_step=step, confidence=round(step_conf, 3),
+                session_id=self.session_id))
             # 语音播报：完成当前步骤 + 提示下一步
             cn = STEP_NAMES_CN.get(step, step)
             nxt = STEP_NAMES_CN.get(_NEXT_STEP.get(step))
             if nxt:
-                tts.speak(f"很好，{cn}完成，接下来{nxt}")
+                tts.speak(f"做得好，{cn}完成啦，接下来{nxt}")
             else:
-                tts.speak(f"很好，{cn}完成")
+                tts.speak(f"做得好，{cn}完成啦")
         skill["prev_completed"] = cur
 
         unc = st.get("uncertain_events") or []
@@ -699,10 +657,6 @@ class TrainingService:
                     "uncertainty", str(etype), _t,
                     task_step=st["current_step"], session_id=self.session_id,
                     details={"detail": str(detail)}))
-                self._record_vision(
-                    [], 0.4, True, f"{etype}",
-                    extra={"detail": str(detail),
-                           "step": st["current_step"]})
             skill["prev_uncertain"] = len(unc)
 
     @staticmethod
@@ -711,7 +665,8 @@ class TrainingService:
         return {"name": det["name"],
                 "bbox": (x1 / w, y1 / h, x2 / w, y2 / h),
                 "center": (det["center"][0] / w, det["center"][1] / h),
-                "confidence": det["confidence"]}
+                "confidence": det["confidence"],
+                "track_id": det.get("track_id")}
 
     # ---------- 结束 ----------
     def _finish(self, completed):
@@ -720,25 +675,94 @@ class TrainingService:
             self.state = "running"  # 方案模式：单个动作结束，方案仍在进行
         else:
             self.state = action_state
+        # 置信度 = 命中率 × 规则裕量（连续分数），而非恒 1.0/0.0。
+        # 刚过阈值只给约 0.5，越充分越接近 1；命中率低时仍保持低置信。
+        hit_rate = (self.action_hits / self.action_frames
+                    if self.action_frames > 0 else (1.0 if completed else 0.0))
+        margin = (self.action_score_sum / self.action_score_frames
+                  if self.action_score_frames > 0 else 1.0)
+        conf = round(max(0.0, min(1.0, hit_rate * margin)), 3)
         if self.session_id:
             s = crud.get_session(self.session_id)
             elapsed = 0.0
             if s and s.start_time:
                 elapsed = (datetime.datetime.now() - s.start_time).total_seconds()
+            # 不确定态（P0-6）：命中率介于"明确失败"与"明确完成"之间、
+            # 或中途被主动停止时，不直接错误判定成功/失败，标记 uncertain 交人工复核。
+            uncertain = (not completed and conf >= 0.35) or (
+                not completed and getattr(self, "_stop_flag") is not None
+                and self._stop_flag.is_set())
+            reason = None
+            if uncertain:
+                reason = ("识别命中率中等，无法明确判定"
+                          if conf >= 0.35 else "训练被主动中止，结果待确认")
+            final_status = "uncertain" if uncertain else action_state
+            video_path = None
+            try:
+                rec = camera.stop_recording()
+                if rec:
+                    video_path = os.path.relpath(rec["path"], ROOT).replace("\\", "/")
+            except Exception:
+                pass
             crud.update_session(
-                self.session_id, status=action_state, completed=completed,
+                self.session_id, status=final_status, completed=completed,
                 end_time=datetime.datetime.now(), elapsed_sec=round(elapsed, 1),
-                prompt_level=self.prompt_level)
+                video_path=video_path)
             crud.add_action_record(
                 self.session_id, step_name=self.task.name if self.task else None,
                 action_id=self.task_params.get("action_id") if self.task_params else None,
-                detected=completed, confidence=1.0 if completed else 0.0)
+                detected=completed, confidence=round(conf, 3))
+            # 写 AI 原始识别结果（与人工确认 manual_review 分开，不被覆盖）
+            crud.add_vision_record(
+                self.session_id,
+                raw_result={"action_id": self.task_params.get("action_id"),
+                            "completed": completed, "status": final_status},
+                confidence=round(conf, 3),
+                uncertainty=uncertain,
+                uncertainty_reason=reason)
+            # 个体化适应：把本次完成用时写回档案（逐步建立参考范围）
+            self._record_personalization(completed, elapsed)
+        events.add(make_event("action_detected",
+                              self.task.name if self.task else "动作",
+                              time.time(), session_id=self.session_id,
+                              confidence=round(conf, 3),
+                              details={"action_id": self.task_params.get("action_id"),
+                                       "completed": completed}))
         events.add(make_event("task_finished", self.message, time.time(),
                               session_id=self.session_id,
                               details={"completed": completed}))
-        self.message = "训练完成" if completed else "训练已结束"
+        self.message = "训练完成" if completed else (
+            "识别结果不确定，请到确认页复核" if uncertain else "训练已结束")
         if completed:
-            tts.speak("太棒了，任务完成！")
+            tts.speak("太棒啦，任务完成咯！")
+            self._device_feedback(True)
+        elif uncertain:
+            tts.speak("这次没看清楚，请家长核对一下哦")
+            self._device_feedback(False)
+        else:
+            self._device_feedback(False)
+        # 每场训练生成一份当日全新报告（落库快照，重复调用不会覆盖）
+        if self.session_id:
+            self._generate_report()
+
+    def _generate_report(self):
+        try:
+            from services.professional_report import generate_and_save
+            generate_and_save(self.session_id)
+        except Exception as e:
+            print(f"[report] 自动生成报告失败: {e}")
+
+    def _device_feedback(self, success):
+        """P2：把硬件反馈与训练结果关联（未连接时优雅降级，不影响训练）。"""
+        try:
+            from services import device_service
+            if success:
+                device_service.set_led(True)
+                device_service.buzz(300)
+            else:
+                device_service.set_led(False)
+        except Exception:
+            pass
 
     def _finish_skill(self, completed):
         self.state = "done" if completed else "aborted"
@@ -747,22 +771,37 @@ class TrainingService:
             elapsed = 0.0
             if s and s.start_time:
                 elapsed = (datetime.datetime.now() - s.start_time).total_seconds()
+            video_path = None
+            try:
+                rec = camera.stop_recording()
+                if rec:
+                    video_path = os.path.relpath(rec["path"], ROOT).replace("\\", "/")
+            except Exception:
+                pass
             crud.update_session(
                 self.session_id, status=self.state, completed=completed,
                 end_time=datetime.datetime.now(), elapsed_sec=round(elapsed, 1),
-                prompt_level=self.prompt_level)
+                video_path=video_path)
+            step_conf = (getattr(self.skill["inter"], "confidence", 0.0)
+                         if self.skill and self.skill.get("inter") else 0.0)
             for i, step in enumerate(self.completed_steps):
                 crud.add_action_record(
                     self.session_id, step_order=i,
                     step_name=STEP_NAMES_CN.get(step, step),
-                    action_id=step, detected=True, confidence=1.0)
+                    action_id=step, detected=True,
+                    confidence=round(step_conf, 3))
         events.add(make_event(
             "task_finished", self.task.name if self.task else "", time.time(),
             session_id=self.session_id,
             details={"completed": completed, "steps": self.completed_steps}))
         self.message = "训练完成" if completed else "训练已结束"
         if completed:
-            tts.speak("太棒了，任务完成！")
+            tts.speak("太棒啦，任务完成咯！")
+            self._device_feedback(True)
+        else:
+            self._device_feedback(False)
+        if self.session_id:
+            self._generate_report()
 
 
 # 全局单例

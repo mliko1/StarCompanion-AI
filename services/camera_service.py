@@ -10,8 +10,10 @@
 """
 
 import os
+import sys
 import threading
 import time
+from collections import OrderedDict
 
 import cv2
 import mediapipe as mp
@@ -19,11 +21,20 @@ from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python import vision
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VISION_DIR = os.path.join(ROOT, "vision")
+if VISION_DIR not in sys.path:
+    sys.path.insert(0, VISION_DIR)
+
+from pose_utils import (  # noqa: E402
+    LandmarkSmoother, POSE_CONNECTIONS_DISPLAY, draw_pos, point_reliable,
+)
 # 注意：MediaPipe 底层无法打开含中文的绝对路径，必须用相对路径
 # （配合 start() 里的 os.chdir(ROOT) 保证相对路径正确解析）。
 MODEL_PATH = os.path.join("vision", "models", "pose_landmarker_full.task")
+HAND_MODEL_PATH = os.path.join("vision", "models", "hand_landmarker.task")
 
 SMOOTH_ALPHA = 0.35
+MAX_ALIGN_FRAMES = 8  # 姿态/手部按帧号对齐时最多保留几帧历史
 
 
 class CameraService:
@@ -47,28 +58,51 @@ class CameraService:
         self.raw_frame = None         # BGR 原始帧（识别用，保证左右手正确）
         self.smoothed_lms = None      # 平滑关键点（持续动作用）
         self.raw_lms = None           # 原始关键点（拍手等快动作用）
+        self.hand_landmarks = {}      # {'L': [21点], 'R': [21点]}，与 pose 帧号对齐
+        # 复用公共平滑器：置信度不足(visibility<=0.3)或出画的关键点锁定不更新
+        self.smoother = LandmarkSmoother(alpha=SMOOTH_ALPHA, min_visibility=0.3)
         self.landmarker = None
+        self.hand_landmarker = None
+        self.frame_seq = 0            # 每读一帧自增，供上层去重（同一帧只消费一次）
+        self._frame_ts = {}           # ts_ms -> frame_seq
+        self._pose_cache = OrderedDict()
+        self._hand_cache = OrderedDict()
         self.fps = 0.0
         self.error = None
         self._t_last = time.time()
+        # 训练片段录制（人工确认回放用）
+        self._writer = None
+        self._record_path = None
+        self._record_frames = 0
 
     # ---------- MediaPipe 异步回调 ----------
-    def _on_result(self, result, _image, _ts_ms):
-        if not result.pose_landmarks:
-            return
-        self.raw_lms = result.pose_landmarks[0]
-        new_lms = self.raw_lms
-        if self.smoothed_lms is None or len(self.smoothed_lms) != len(new_lms):
-            self.smoothed_lms = list(new_lms)
-        else:
-            for i, lm in enumerate(new_lms):
-                prev = self.smoothed_lms[i]
-                self.smoothed_lms[i] = type(lm)(
-                    x=SMOOTH_ALPHA * lm.x + (1 - SMOOTH_ALPHA) * prev.x,
-                    y=SMOOTH_ALPHA * lm.y + (1 - SMOOTH_ALPHA) * prev.y,
-                    z=SMOOTH_ALPHA * lm.z + (1 - SMOOTH_ALPHA) * prev.z,
-                    visibility=lm.visibility,
-                )
+    def _cache(self, cache, ts_ms, value):
+        cache[ts_ms] = value
+        while len(cache) > MAX_ALIGN_FRAMES:
+            cache.popitem(last=False)
+
+    def _on_result(self, result, _image, ts_ms):
+        value = None
+        if result.pose_landmarks:
+            value = (result.pose_landmarks[0],
+                     self.smoother.update(result.pose_landmarks[0]))
+            self.raw_lms, self.smoothed_lms = value
+        self._cache(self._pose_cache, ts_ms, value)
+
+    def _on_hand_result(self, result, _image, ts_ms):
+        """手部 21 点回调。MediaPipe 的 handedness 假设输入是镜像自拍，
+        本项目送的是原始帧，所以左右标签要对调。"""
+        hands = {}
+        if result.hand_landmarks:
+            for i, lms in enumerate(result.hand_landmarks):
+                label = "unknown"
+                if result.handedness and i < len(result.handedness):
+                    cats = result.handedness[i]
+                    if cats:
+                        label = cats[0].category_name
+                side = "L" if label == "Right" else "R" if label == "Left" else "?"
+                hands[side] = lms
+        self._cache(self._hand_cache, ts_ms, hands)
 
     def start(self):
         if self.running:
@@ -106,6 +140,26 @@ class CameraService:
             self.error = f"姿态识别模型初始化失败: {e}"
             return {"ok": False, "msg": self.error}
 
+        # 手部模型失败不阻断摄像头：退回 Pose 的 4 点掌心，保证系统可用
+        try:
+            hand_options = vision.HandLandmarkerOptions(
+                base_options=BaseOptions(
+                    model_asset_path=HAND_MODEL_PATH,
+                    delegate=BaseOptions.Delegate.CPU,
+                ),
+                running_mode=vision.RunningMode.LIVE_STREAM,
+                num_hands=2,
+                min_hand_detection_confidence=0.5,
+                min_hand_presence_confidence=0.5,
+                min_tracking_confidence=0.5,
+                result_callback=self._on_hand_result,
+            )
+            self.hand_landmarker = vision.HandLandmarker.create_from_options(
+                hand_options)
+        except Exception as e:
+            self.hand_landmarker = None
+            print(f"[camera] 手部模型未启用: {e}")
+
         self.running = True
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -121,18 +175,32 @@ class CameraService:
                 time.sleep(0.1)
                 continue
             now = time.time()
+            ts_ms = int(now * 1000)
+            self.frame_seq += 1
+            self._frame_ts[ts_ms] = self.frame_seq
+            if len(self._frame_ts) > MAX_ALIGN_FRAMES * 4:
+                for old in list(self._frame_ts)[:-MAX_ALIGN_FRAMES * 2]:
+                    self._frame_ts.pop(old, None)
             self.fps = 0.9 * self.fps + 0.1 * (1.0 / max(now - self._t_last, 1e-6))
             self._t_last = now
 
             with self.frame_lock:
                 self.raw_frame = frame.copy()            # 原始帧：识别用
                 self.latest_frame = cv2.flip(frame, 1)  # 镜像帧：显示用
+                if self._writer is not None:
+                    self._writer.write(self.raw_frame)
+                    self._record_frames += 1
 
+            # 用原始帧做识别，保证左右手不颠倒；pose 与 hand 用同一帧号对齐
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
             if self.landmarker is not None:
                 try:
-                    # 用原始帧做姿态识别，保证左右手不颠倒
-                    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
-                    self.landmarker.detect_async(mp_image, int(now * 1000))
+                    self.landmarker.detect_async(mp_image, ts_ms)
+                except Exception:
+                    pass
+            if self.hand_landmarker is not None:
+                try:
+                    self.hand_landmarker.detect_async(mp_image, ts_ms)
                 except Exception:
                     pass
 
@@ -145,9 +213,91 @@ class CameraService:
         with self.frame_lock:
             return None if self.raw_frame is None else self.raw_frame.copy()
 
+    def get_pose_frame(self):
+        """返回叠加骨架线条的镜像显示帧（大屏用）。
+
+        骨架点来自平滑后的原始关键点；显示帧是镜像的，
+        用 draw_pos() 把 x 翻过来，保证骨架与画面里的人对齐。
+        没有人或关键点不可靠时不画，避免出画时骨架乱飞。
+        """
+        frame = self.get_frame()
+        if frame is None:
+            return None
+        lms = self.smoothed_lms
+        if not lms:
+            return frame
+        h, w = frame.shape[:2]
+        needed = {i for pair in POSE_CONNECTIONS_DISPLAY for i in pair}
+        needed.add(0)  # 鼻尖单独画一个点，不用三角线连双肩
+        pts = {}
+        for i, lm in enumerate(lms):
+            if i in needed and point_reliable(lm):
+                pts[i] = draw_pos(lm, w, h)
+        # 只画精简身体骨架：不画面部三角形/手指，避免大屏上线条过密
+        for a, b in POSE_CONNECTIONS_DISPLAY:
+            if a in pts and b in pts:
+                cv2.line(frame, pts[a], pts[b], (210, 160, 70), 3, cv2.LINE_AA)
+        # 脸上不画任何连线（原来的鼻尖→双肩三角形会遮挡五官）；
+        # 鼻尖只保留一个小圆点，用于判断孩子朝向。
+        for (x, y) in pts.values():
+            cv2.circle(frame, (x, y), 5, (60, 130, 230), -1, cv2.LINE_AA)
+            cv2.circle(frame, (x, y), 2, (255, 255, 255), -1, cv2.LINE_AA)
+        return frame
+
     def get_landmarks(self):
         """返回 (smoothed_lms, raw_lms)。"""
         return self.smoothed_lms, self.raw_lms
+
+    def get_detection(self):
+        """返回同一帧的姿态与手部关键点：dict(frame_id, lms, raw, hands)。
+
+        hands 为 {'L': [21点], 'R': [21点]}；某路回调缺失时对应值为 None。
+        frame_id 是采集帧序号，上层据此确保同一帧只被训练循环消费一次，
+        避免轮询比摄像头快时重复计数。
+        """
+        ts = next(reversed(self._pose_cache), None)
+        if ts is None:
+            return {"frame_id": self.frame_seq, "lms": None,
+                    "raw": None, "hands": None}
+        pose = self._pose_cache.get(ts)
+        hands = self._hand_cache.get(ts)
+        return {
+            "frame_id": self._frame_ts.get(ts, self.frame_seq),
+            "lms": pose[1] if pose else None,
+            "raw": pose[0] if pose else None,
+            "hands": hands or None,
+        }
+
+    def start_recording(self, session_code):
+        """开始录制训练片段到 data/videos/{session_code}.mp4。"""
+        if not self.running:
+            return {"ok": False, "msg": "摄像头未启动，无法录制"}
+        if self._writer is not None:
+            self.stop_recording()
+        video_dir = os.path.join(ROOT, "data", "videos")
+        os.makedirs(video_dir, exist_ok=True)
+        path = os.path.join(video_dir, f"{session_code}.mp4")
+        h, w = 480, 640
+        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 15.0, (w, h))
+        if not writer.isOpened():
+            return {"ok": False, "msg": "视频录制初始化失败"}
+        self._writer = writer
+        self._record_path = path
+        self._record_frames = 0
+        return {"ok": True, "path": path}
+
+    def stop_recording(self):
+        """结束录制并返回文件信息（不含帧时返回 None）。"""
+        writer, path, frames = self._writer, self._record_path, self._record_frames
+        self._writer = None
+        self._record_path = None
+        self._record_frames = 0
+        if writer is None:
+            return None
+        writer.release()
+        if frames == 0 or not path or not os.path.exists(path):
+            return None
+        return {"path": path, "frames": frames, "size": os.path.getsize(path)}
 
     def status(self):
         return {
@@ -158,16 +308,12 @@ class CameraService:
         }
 
     def stop(self):
+        self.stop_recording()
         self.running = False
         if self.thread is not None:
             self.thread.join(timeout=1.0)
             self.thread = None
-        if self.landmarker is not None:
-            try:
-                self.landmarker.close()
-            except Exception:
-                pass
-            self.landmarker = None
+        # 先释放摄像头（快），保证接口不阻塞、设备立刻可用
         if self.cap is not None:
             self.cap.release()
             self.cap = None
@@ -175,6 +321,28 @@ class CameraService:
         self.raw_frame = None
         self.smoothed_lms = None
         self.raw_lms = None
+        self.hand_landmarks = {}
+        self._pose_cache.clear()
+        self._hand_cache.clear()
+        self._frame_ts.clear()
+        self.smoother.reset()
+
+        # MediaPipe LIVE_STREAM 下 landmarker.close() 需等异步回调收尾，可能耗时数秒。
+        # 放到守护线程异步释放，避免阻塞 stop 接口导致前端超时；
+        # 期间 running 已为 False、cap 已释放，下次 start 可正常重新打开。
+        landmarkers = [m for m in (self.landmarker, self.hand_landmarker)
+                       if m is not None]
+        self.landmarker = None
+        self.hand_landmarker = None
+        if landmarkers:
+            def _close():
+                for m in landmarkers:
+                    try:
+                        m.close()
+                    except Exception:
+                        pass
+            threading.Thread(target=_close, daemon=True).start()
+
         return {"ok": True, "msg": "摄像头已释放"}
 
 

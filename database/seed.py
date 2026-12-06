@@ -80,13 +80,8 @@ def seed_models():
 def seed_child():
     db = SessionLocal()
     try:
-        if not db.query(models.ChildInfo).filter_by(owner="demo").first():
-            existing = db.query(models.ChildInfo).filter_by(
-                nickname="默认儿童").first()
-            if existing:
-                existing.owner = "demo"
-            else:
-                db.add(models.ChildInfo(nickname="默认儿童", owner="demo"))
+        if db.query(models.ChildInfo).count() == 0:
+            db.add(models.ChildInfo(nickname="默认儿童"))
             db.commit()
             return 1
         return 0
@@ -94,10 +89,35 @@ def seed_child():
         db.close()
 
 
-def seed_all():
-    return {
+def seed_users():
+    """首次启动创建演示账号 demo / 123456（密码只存哈希）。"""
+    from services.auth_service import hash_password
+    db = SessionLocal()
+    try:
+        if db.query(models.AppUser).count() == 0:
+            db.add(models.AppUser(username="demo",
+                                  password_hash=hash_password("123456")))
+            db.commit()
+            return 1
+        return 0
+    finally:
+        db.close()
+
+
+def seed_all(include_demo=False):
+    """只种共享基础数据（任务/场景/模型）。
+
+    默认儿童与 demo 账号属于演示数据，只有 include_demo=True（演示/测试环境）
+    才写入；正式库不再被演示数据污染。
+    """
+    result = {
         "tasks": seed_tasks(),
         "scenes": seed_scenes(),
         "models": seed_models(),
-        "children": seed_child(),
+        "children": 0,
+        "users": 0,
     }
+    if include_demo:
+        result["children"] = seed_child()
+        result["users"] = seed_users()
+    return result

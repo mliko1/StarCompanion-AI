@@ -1,50 +1,80 @@
 # -*- coding: utf-8 -*-
-"""报告统计服务：聚合训练数据，计算 PDI/独立完成率/趋势/建议。"""
+"""报告统计服务：聚合训练数据，计算 PDI/独立完成率/趋势/建议。
+
+统计口径统一在 SQL 层 GROUP BY 完成，不再把整张 training_session
+加载进 Python 再逐行聚合；场景名用 LEFT JOIN 一次取出，避免 N+1。
+"""
+
+from sqlalchemy import and_, case, func
 
 from core import decision as dec
+from core.plan import build_plan
 from database import models
 from database.db import SessionLocal
 
 
-def dashboard_stats(owner="demo"):
-    """首页仪表盘 + 报告页所需的全部统计（一次查询，按账号隔离）。"""
+def dashboard_stats(child_id=None):
+    """首页仪表盘 + 报告页统计：SQL 聚合 + LEFT JOIN，可按儿童过滤。"""
     db = SessionLocal()
     try:
-        sessions = (db.query(models.TrainingSession)
-                    .filter(models.TrainingSession.owner == owner).all())
-        total = len(sessions)
-        completed = sum(1 for s in sessions if s.completed)
+        S = models.TrainingSession
+        q = db.query(S)
+        if child_id is not None:
+            q = q.filter(S.child_id == child_id)
+
+        # 1) 总体：一次 GROUP BY 汇总，不再把整表读入 Python
+        agg = q.with_entities(
+            func.count(S.id).label("total"),
+            func.sum(case((S.completed.is_(True), 1), else_=0)).label("completed"),
+            func.sum(case((S.valid.is_(True), 1), else_=0)).label("n_valid"),
+            func.sum(case((S.valid.is_(True) & (S.uncertainty_count > 0), 1),
+                          else_=0)).label("unc"),
+            func.sum(case((S.valid.is_(True) & S.completed.is_(True) &
+                           (S.prompt_level == 0), 1), else_=0)).label("indep"),
+        ).one()
+        total = int(agg.total or 0)
+        completed = int(agg.completed or 0)
+        n_valid = int(agg.n_valid or 0)
         completion_rate = round(completed / total, 3) if total else 0.0
+        unc_ratio = round((agg.unc or 0) / n_valid, 3) if n_valid else 0.0
 
-        valid_sessions = [s for s in sessions if s.valid]
-        n_valid = len(valid_sessions)
-        pdi = round(dec.compute_pdi([s.prompt_level for s in valid_sessions]), 3)
-        indep_rate = round(dec.independent_rate(
-            _as_decision_rows(valid_sessions)), 3)
-        unc_count = sum(1 for s in valid_sessions if s.uncertainty_count > 0)
-        unc_ratio = round(unc_count / n_valid, 3) if n_valid else 0.0
-
+        # 2) 提示等级分布（有效会话）
         dist = [0] * 5
-        for s in valid_sessions:
-            if s.prompt_level is not None:
-                dist[s.prompt_level] += 1
+        for level, n in (q.filter(S.valid.is_(True))
+                           .with_entities(S.prompt_level, func.count(S.id))
+                           .group_by(S.prompt_level).all()):
+            if level is not None and 0 <= level < 5:
+                dist[level] = n
+        pdi_sum = sum(level * n for level, n in enumerate(dist))
+        pdi = round(pdi_sum / (4 * n_valid), 3) if n_valid else 0.0
+        indep_rate = round((agg.indep or 0) / n_valid, 3) if n_valid else 0.0
 
-        scene_map = {}
-        by_day = {}
-        for s in sessions:
-            scene = s.scene.name if s.scene else "未标注"
-            d = scene_map.setdefault(scene, {"count": 0, "done": 0})
-            d["count"] += 1
-            d["done"] += 1 if s.completed else 0
+        # 3) 场景 / 按日分布：LEFT JOIN 一次取场景名，避免逐行懒加载 N+1
+        done_expr = case((S.completed.is_(True), 1), else_=0)
+        scene_rows = (
+            db.query(func.coalesce(models.SceneInfo.name, "未标注"),
+                     func.count(S.id), func.sum(done_expr))
+            .select_from(S)
+            .outerjoin(models.SceneInfo, S.scene_id == models.SceneInfo.id)
+            .group_by(models.SceneInfo.name))
+        if child_id is not None:
+            scene_rows = scene_rows.filter(S.child_id == child_id)
+        scene_map = {name: {"count": int(n), "done": int(d or 0)}
+                     for name, n, d in scene_rows.all()}
 
-            day = s.created_at.strftime("%Y-%m-%d") if s.created_at else "未知"
-            dd = by_day.setdefault(day, {"count": 0, "done": 0})
-            dd["count"] += 1
-            dd["done"] += 1 if s.completed else 0
+        day_expr = func.strftime("%Y-%m-%d", S.created_at)
+        day_rows = (q.with_entities(day_expr, func.count(S.id),
+                                    func.sum(done_expr)).group_by(day_expr))
+        by_day = {day or "未知": {"count": int(n), "done": int(d or 0)}
+                  for day, n, d in day_rows.all()}
 
-        trend = dec.trend_of([1 if s.completed else 0 for s in sessions])
-        suggestions = dec.suggest(_as_decision_rows(valid_sessions),
-                                  uncertainty_ratio=unc_ratio, trend=trend)
+        # 4) 趋势与建议：只取完成标记/提示等级两列，决策函数仍是纯逻辑
+        history = [1 if c else 0 for (c,) in
+                   q.order_by(S.start_time).with_entities(S.completed).all()]
+        trend = dec.trend_of(history)
+        suggestions = dec.suggest_with_stats(
+            n_valid, pdi, indep_rate, completion_rate,
+            uncertainty_ratio=unc_ratio, trend=trend)
 
         return {
             "total": total,
@@ -63,13 +93,16 @@ def dashboard_stats(owner="demo"):
                 {"day": k, "count": v["count"], "done": v["done"]}
                 for k, v in sorted(by_day.items())],
             "suggestions": suggestions,
+            "interpretation": _interpret(total, completion_rate, pdi,
+                                          indep_rate, unc_ratio),
+            "plan": build_plan(child_id)["plan"],
         }
     finally:
         db.close()
 
 
-def list_sessions_detailed(limit=20, owner="demo"):
-    """最近训练记录（带任务名/场景/儿童昵称，按账号隔离）。"""
+def list_sessions_detailed(limit=20):
+    """最近训练记录（带任务名/场景/儿童昵称）。"""
     db = SessionLocal()
     try:
         rows = (db.query(models.TrainingSession, models.TrainingTask.name,
@@ -80,7 +113,6 @@ def list_sessions_detailed(limit=20, owner="demo"):
                            models.TrainingSession.scene_id == models.SceneInfo.id)
                 .outerjoin(models.ChildInfo,
                            models.TrainingSession.child_id == models.ChildInfo.id)
-                .filter(models.TrainingSession.owner == owner)
                 .order_by(models.TrainingSession.id.desc())
                 .limit(limit).all())
         out = []
@@ -90,6 +122,8 @@ def list_sessions_detailed(limit=20, owner="demo"):
                 "task_name": task_name, "scene": scene_name, "child": child_name,
                 "prompt_level": s.prompt_level, "status": s.status,
                 "start_time": _iso(s.start_time), "end_time": _iso(s.end_time),
+                "child_id": s.child_id,
+                "video_url": (f"/api/reports/video/{s.id}" if s.video_path else None),
                 "elapsed_sec": s.elapsed_sec, "completed": s.completed,
                 "valid": s.valid, "uncertainty_count": s.uncertainty_count,
             })
@@ -98,26 +132,27 @@ def list_sessions_detailed(limit=20, owner="demo"):
         db.close()
 
 
-def list_vision_detailed(limit=100, pending_only=False, owner="demo"):
+def list_vision_detailed(limit=100, pending_only=False):
     """视觉识别记录（含模型名；pending_only 只返回待人工确认的不确定记录）。"""
     db = SessionLocal()
     try:
-        q = (db.query(models.VisionRecord, models.ModelVersion.name)
+        q = (db.query(models.VisionRecord, models.ModelVersion.name,
+                      models.TrainingSession.video_path)
              .outerjoin(models.ModelVersion,
                         models.VisionRecord.model_version_id == models.ModelVersion.id)
-             .join(models.TrainingSession,
-                   models.VisionRecord.session_id == models.TrainingSession.id)
-             .filter(models.TrainingSession.owner == owner)
+             .outerjoin(models.TrainingSession,
+                        models.VisionRecord.session_id == models.TrainingSession.id)
              .order_by(models.VisionRecord.id.desc()))
         if pending_only:
             reviewed = db.query(models.ManualReview.vision_record_id).subquery()
-            q = q.filter(models.VisionRecord.uncertainty.is_(True)).filter(
+            q = q.filter(models.VisionRecord.uncertain.is_(True)).filter(
                 ~models.VisionRecord.id.in_(reviewed))
         rows = q.limit(limit).all()
         out = []
-        for v, mv_name in rows:
+        for v, mv_name, video_path in rows:
             out.append({
                 "id": v.id, "session_id": v.session_id, "model": mv_name,
+                "video_url": (f"/api/reports/video/{v.session_id}" if video_path else None),
                 "raw_result": v.raw_result, "confidence": v.confidence,
                 "uncertainty": v.uncertainty, "uncertainty_reason": v.uncertainty_reason,
                 "timestamp": _iso(v.timestamp),
@@ -136,3 +171,82 @@ def _as_decision_rows(sessions):
 
 def _iso(dt):
     return dt.isoformat() if dt else None
+
+
+def session_report(session_id):
+    """单次训练报告：训练结束后反馈给家长的详细分析。"""
+    db = SessionLocal()
+    try:
+        s = db.get(models.TrainingSession, session_id)
+        if not s:
+            return None
+        task = db.get(models.TrainingTask, s.task_id) if s.task_id else None
+        scene = db.get(models.SceneInfo, s.scene_id) if s.scene_id else None
+        child = db.get(models.ChildInfo, s.child_id) if s.child_id else None
+        steps = (db.query(models.ActionRecord)
+                 .filter_by(session_id=session_id)
+                 .order_by(models.ActionRecord.step_order).all())
+
+        prompt_labels = ["独立", "视觉", "语音", "示范", "家长协助"]
+        prompt_label = (prompt_labels[s.prompt_level]
+                        if s.prompt_level is not None and 0 <= s.prompt_level < 5
+                        else None)
+
+        return {
+            "session_id": s.id,
+            "task_name": task.name if task else None,
+            "task_type": task.type if task else None,
+            "scene": scene.name if scene else None,
+            "child": child.nickname if child else None,
+            "prompt_level": s.prompt_level,
+            "prompt_label": prompt_label,
+            "completed": s.completed,
+            "elapsed_sec": s.elapsed_sec,
+            "steps": [
+                {"order": st.step_order, "name": st.step_name,
+                 "detected": st.detected, "confidence": st.confidence}
+                for st in steps
+            ],
+            "evaluation": _evaluate_session(s, prompt_label),
+            "advice": _next_advice(s, task),
+        }
+    finally:
+        db.close()
+
+
+def _interpret(total, completion_rate, pdi, indep_rate, unc_ratio):
+    if total == 0:
+        return "暂无训练记录，完成首次训练后将自动生成专业分析与建议。"
+    parts = []
+    if completion_rate >= 0.8:
+        parts.append(f"总体完成率 {completion_rate*100:.0f}%，整体表现良好；")
+    elif completion_rate >= 0.5:
+        parts.append(f"总体完成率 {completion_rate*100:.0f}%，处于中等水平，仍有提升空间；")
+    else:
+        parts.append(f"总体完成率 {completion_rate*100:.0f}%，偏低，建议适当降低任务难度；")
+
+    if pdi <= 1.0:
+        parts.append("提示依赖指数（PDI）较低，孩子独立性较好；")
+    elif pdi <= 2.5:
+        parts.append("提示依赖指数（PDI）中等，仍需一定辅助；")
+    else:
+        parts.append("提示依赖指数（PDI）偏高，较依赖辅助，建议逐步减少提示；")
+
+    parts.append(f"独立完成率 {indep_rate*100:.0f}%。")
+    if unc_ratio > 0.3:
+        parts.append("识别不确定事件偏多，建议改善光线或调整摄像头角度。")
+    return "".join(parts)
+
+
+def _evaluate_session(s, prompt_label):
+    if s.completed:
+        if s.prompt_level == 0:
+            return "本次训练孩子能够完全独立完成，表现出色，能力正在稳步提升。"
+        return f"本次训练在「{prompt_label}」提示下完成，建议后续逐步减少辅助，向独立完成努力。"
+    return "本次训练未能完成，建议适当降低难度或增加辅助，先帮助孩子建立成功体验与信心。"
+
+
+def _next_advice(s, task):
+    if s.completed:
+        return "建议保持当前难度继续巩固，并逐步减少提示辅助，向更高难度进阶。"
+    return "建议降低一档难度或提高提示等级，帮助孩子先获得成功体验，再逐步提升。"
