@@ -143,7 +143,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -262,7 +262,8 @@ async function startOne(p) {
   try { await api.startCamera() } catch (e) { ElMessage.warning('摄像头启动失败，请检查设备连接') }
   if (autoScreen.value) openScreen()
   const r = await api.startTraining({
-    task_id: p.task_id, scene_id: sceneId.value || null,
+    task_id: p.task_id, child_id: status.value && status.value.child_id,
+    scene_id: sceneId.value || null,
     prompt_level: promptLevel.value, hold_sec: 2.0,
     voice_enabled: voiceEnabled.value, sensitivity: sensitivity.value,
   })
@@ -311,20 +312,31 @@ async function start() {
   refreshStatus()
 }
 async function pause() {
-  const r = await api.pauseTraining(); ElMessage.success(r.data.msg || '已暂停训练'); refreshStatus()
+  try {
+    const r = await api.pauseTraining(); ElMessage.success(r.data.msg || '已暂停训练')
+  } catch (e) { ElMessage.error('暂停失败，请检查后端连接') }
+  refreshStatus()
 }
 async function resume() {
-  const r = await api.resumeTraining(); ElMessage.success(r.data.msg || '已继续训练'); refreshStatus()
+  try {
+    const r = await api.resumeTraining(); ElMessage.success(r.data.msg || '已继续训练')
+  } catch (e) { ElMessage.error('恢复失败，请检查后端连接') }
+  refreshStatus()
 }
 async function stop() {
-  const r = await api.stopTraining(); ElMessage.success(r.data.msg || '训练已结束，报告已生成'); refreshStatus()
+  try {
+    const r = await api.stopTraining(); ElMessage.success(r.data.msg || '训练已结束，报告已生成')
+  } catch (e) { ElMessage.error('结束训练失败，请检查后端连接') }
+  refreshStatus()
 }
 
+let timer = null
 onMounted(async () => {
   await loadBase()
   await refreshStatus()
+  timer = setInterval(refreshStatus, 2000)
 })
-setInterval(refreshStatus, 2000)
+onUnmounted(() => { if (timer) clearInterval(timer) })
 </script>
 
 <style scoped>

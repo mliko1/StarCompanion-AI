@@ -167,29 +167,55 @@ class ChildRequest(BaseModel):
     notes: str | None = None
 
 
+def _clean_child_payload(req: ChildRequest):
+    """统一校验儿童档案入参，返回 (规范化字段, 错误提示)。"""
+    nickname = (req.nickname or "").strip()
+    if not nickname:
+        return None, "昵称不能为空"
+    if len(nickname) > 64:
+        return None, "昵称不能超过 64 个字符"
+    if req.birth_year is not None and not (2000 <= req.birth_year <= 2030):
+        return None, "出生年份需在 2000 到 2030 之间"
+    return {"nickname": nickname, "birth_year": req.birth_year,
+            "gender": (req.gender or "").strip() or None,
+            "notes": req.notes}, None
+
+
 @app.post("/api/children")
 def create_child(req: ChildRequest, request: Request):
     from database import models
     from database.db import SessionLocal
+    from sqlalchemy.exc import IntegrityError
+    values, error = _clean_child_payload(req)
+    if error:
+        return {"ok": False, "msg": error}
     user = current_user(request)
     db = SessionLocal()
     try:
-        c = models.ChildInfo(nickname=req.nickname, birth_year=req.birth_year,
-                             gender=req.gender, notes=req.notes,
-                             owner_username=user)
+        c = models.ChildInfo(**values, owner_username=user)
         db.add(c)
         db.commit()
         db.refresh(c)
         return {"ok": True, "child": _child_to_dict(c)}
+    except IntegrityError:
+        db.rollback()
+        return {"ok": False, "msg": "昵称已被使用，请换一个"}
     finally:
         db.close()
 
 
 @app.put("/api/children/{child_id}")
 def update_child(child_id: int, req: ChildRequest, request: Request = None):
+    from sqlalchemy.exc import IntegrityError
     ownership.ensure_child_owned(request, child_id)
-    c = crud.update_child(child_id, req.nickname, req.birth_year,
-                          req.gender, req.notes)
+    values, error = _clean_child_payload(req)
+    if error:
+        return {"ok": False, "msg": error}
+    try:
+        c = crud.update_child(child_id, values["nickname"], values["birth_year"],
+                              values["gender"], values["notes"])
+    except IntegrityError:
+        return {"ok": False, "msg": "昵称已被使用，请换一个"}
     if not c:
         return {"ok": False, "msg": "档案不存在"}
     return {"ok": True, "child": _child_to_dict(c)}

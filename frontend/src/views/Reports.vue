@@ -208,7 +208,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
@@ -244,9 +244,9 @@ const cards = computed(() => {
   const d = data.value
   return [
     { label: '训练次数', value: d.total, icon: 'activity' },
-    { label: '任务完成率', value: (d.completion_rate * 100).toFixed(0) + '%', icon: 'completion' },
-    { label: '提示依赖指数 PDI', value: d.pdi.toFixed(2), icon: 'pdi' },
-    { label: '独立完成率', value: (d.independent_rate * 100).toFixed(0) + '%', icon: 'independence' },
+    { label: '任务完成率', value: ((d.completion_rate || 0) * 100).toFixed(0) + '%', icon: 'completion' },
+    { label: '提示依赖指数 PDI', value: (d.pdi || 0).toFixed(2), icon: 'pdi' },
+    { label: '独立完成率', value: ((d.independent_rate || 0) * 100).toFixed(0) + '%', icon: 'independence' },
   ]
 })
 
@@ -306,7 +306,10 @@ async function loadHistory() {
     }
     const r = await api.reportHistory(params)
     historyReports.value = r.data.reports
-  } catch (e) { console.warn(e) } finally { historyLoading.value = false }
+  } catch (e) {
+    console.warn(e)
+    ElMessage.error('历史报告加载失败，请稍后重试')
+  } finally { historyLoading.value = false }
 }
 
 async function openSaved(reportId) {
@@ -322,12 +325,15 @@ async function openLastReport() {
     const r = await api.latestSession()
     if (!r.data.session_id) { ElMessage.warning('暂无训练记录'); return }
     await openReport(r.data.session_id)
-  } catch (e) { console.warn(e) }
+  } catch (e) {
+    console.warn(e)
+    ElMessage.error('最近报告加载失败，请稍后重试')
+  }
 }
 
 function goTrainWithPlan() {
-  if (!report.value || !report.value.next_plan.length) return
-  const ids = report.value.next_plan.map(p => p.task_id).filter(Boolean)
+  if (!report.value || !(report.value.next_plan || []).length) return
+  const ids = (report.value.next_plan || []).map(p => p.task_id).filter(Boolean)
   if (!ids.length) { ElMessage.warning('暂无可训练任务'); return }
   sessionStorage.setItem('plan_task_ids', JSON.stringify(ids))
   reportVisible.value = false
@@ -385,12 +391,17 @@ function renderCharts(d) {
   }
 }
 
+let timer = null
 onMounted(async () => {
   await loadChildren()
   await load()
   await loadHistory()
+  timer = setInterval(load, 10000)
 })
-setInterval(load, 10000)
+onUnmounted(() => {
+  if (timer) clearInterval(timer)
+  Object.values(_charts).forEach((c) => c && c.dispose())
+})
 </script>
 
 <style scoped>

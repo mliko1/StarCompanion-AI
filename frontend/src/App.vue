@@ -40,6 +40,7 @@ import { currentUser, logout } from './auth'
 
 const user = ref(currentUser())
 const router = useRouter()
+const route = useRoute()
 
 async function onLogout() {
   await logout()
@@ -58,7 +59,6 @@ const menus = [
   { path: '/settings', title: '设置', icon: 'settings' },
 ]
 
-const route = useRoute()
 const isLogin = computed(() => route.path === '/login')
 const isScreen = computed(() => route.path === '/training-screen')
 </script>

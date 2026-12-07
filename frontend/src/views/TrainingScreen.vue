@@ -127,12 +127,22 @@ async function refresh() {
   } catch (e) { console.warn(e) }
 }
 
-async function pause() { await api.pauseTraining(); refresh() }
-async function resume() { await api.resumeTraining(); refresh() }
-async function stop() {
-  await api.stopTraining()
+async function pause() {
+  try { await api.pauseTraining(); ElMessage.success('已暂停训练') }
+  catch (e) { ElMessage.error('暂停失败，请检查后端连接') }
   refresh()
-  ElMessage.success('训练已结束，请到报告栏目查看报告')
+}
+async function resume() {
+  try { await api.resumeTraining(); ElMessage.success('已继续训练') }
+  catch (e) { ElMessage.error('恢复失败，请检查后端连接') }
+  refresh()
+}
+async function stop() {
+  try {
+    await api.stopTraining()
+    ElMessage.success('训练已结束，请到报告栏目查看报告')
+  } catch (e) { ElMessage.error('结束训练失败，请检查后端连接') }
+  refresh()
 }
 
 async function toggleFullscreen() {
@@ -144,10 +154,19 @@ async function toggleFullscreen() {
       await document.exitFullscreen()
       isFullscreen.value = false
     }
-  } catch (e) { console.warn(e) }
+  } catch (e) {
+    console.warn(e)
+    ElMessage.warning('浏览器不允许切换全屏，请手动按 F11')
+  }
 }
 
-function closeWindow() { window.close() }
+function closeWindow() {
+  window.close()
+  // 浏览器可能拦截脚本关窗（非 window.open 打开的页面）
+  setTimeout(() => {
+    if (!window.closed) ElMessage.info('请手动关闭此标签页')
+  }, 300)
+}
 
 async function ensureCamera() {
   try {

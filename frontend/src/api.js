@@ -25,6 +25,9 @@ http.interceptors.response.use(
       ElMessage.error('服务暂时不可用，请稍后重试')
     } else if (status === 0 && err.code !== 'ERR_CANCELED') {
       ElMessage.error('无法连接服务，请检查是否已启动训练系统')
+    } else if (status >= 400) {
+      const detail = err.response && err.response.data && err.response.data.detail
+      ElMessage.error(typeof detail === 'string' && detail ? detail : '请求失败，请检查填写内容')
     }
     return Promise.reject(err)
   },

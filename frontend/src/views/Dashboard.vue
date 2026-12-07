@@ -60,7 +60,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import api from '../api'
@@ -77,9 +77,9 @@ const cards = computed(() => {
   if (!stats.value) return []
   return [
     { label: '累计训练次数', value: stats.value.total, icon: 'activity' },
-    { label: '任务完成率', value: (stats.value.completion_rate * 100).toFixed(0) + '%', icon: 'completion' },
-    { label: '提示依赖指数 PDI', value: stats.value.pdi.toFixed(2), icon: 'pdi' },
-    { label: '独立完成率', value: (stats.value.independent_rate * 100).toFixed(0) + '%', icon: 'independence' },
+    { label: '任务完成率', value: ((stats.value.completion_rate || 0) * 100).toFixed(0) + '%', icon: 'completion' },
+    { label: '提示依赖指数 PDI', value: (stats.value.pdi || 0).toFixed(2), icon: 'pdi' },
+    { label: '独立完成率', value: ((stats.value.independent_rate || 0) * 100).toFixed(0) + '%', icon: 'independence' },
   ]
 })
 
@@ -110,8 +110,9 @@ async function load() {
     console.warn(e)
   }
 }
-onMounted(load)
-setInterval(load, 5000)
+let timer = null
+onMounted(() => { load(); timer = setInterval(load, 5000) })
+onUnmounted(() => { if (timer) clearInterval(timer) })
 </script>
 
 <style scoped>

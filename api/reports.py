@@ -213,6 +213,8 @@ def review(req: ReviewRequest, request: Request = None):
     现在统一在一个 Session 里，任一步失败整体回滚。
     """
     ownership.ensure_vision_owned(request, req.vision_record_id)
+    if not req.is_correct and not req.corrected_result:
+        raise HTTPException(status_code=400, detail="标记识别有误时必须填写正确结果")
     from database import models
 
     db = report_session_local()

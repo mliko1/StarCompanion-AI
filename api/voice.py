@@ -55,6 +55,8 @@ async def upload_recording(key: str, request: Request):
     content = await request.body()
     if not content or len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="录音为空或超过 5MB")
+    if content[:4] != b"RIFF" or content[8:12] != b"WAVE":
+        raise HTTPException(status_code=400, detail="仅支持 WAV 格式录音，请重新录制")
     os.makedirs(tts.VOICE_DIR, exist_ok=True)
     with open(path, "wb") as f:
         f.write(content)

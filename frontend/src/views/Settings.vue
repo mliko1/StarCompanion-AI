@@ -75,7 +75,7 @@
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveChild">保存</el-button>
+        <el-button type="primary" :loading="childSaving" @click="saveChild">保存</el-button>
       </template>
     </el-dialog>
 
@@ -200,6 +200,7 @@ async function onChangePassword() {
 }
 
 const dialogVisible = ref(false)
+const childSaving = ref(false)
 const editingId = ref(null)
 const form = ref({ nickname: '', birth_year: null, gender: '', notes: '' })
 
@@ -232,20 +233,25 @@ function openEdit(row) {
 async function saveChild() {
   const name = (form.value.nickname || '').trim()
   if (!name) { ElMessage.warning('请填写昵称'); return }
+  if (childSaving.value) return
   const payload = { ...form.value, nickname: name }
+  childSaving.value = true
   try {
-    if (editingId.value) {
-      await api.updateChild(editingId.value, payload)
-      ElMessage.success('已更新')
-    } else {
-      await api.createChild(payload)
-      ElMessage.success('已添加')
+    const r = editingId.value
+      ? await api.updateChild(editingId.value, payload)
+      : await api.createChild(payload)
+    if (!r.data || !r.data.ok) {
+      ElMessage.warning((r.data && r.data.msg) || '保存失败')
+      return
     }
+    ElMessage.success(editingId.value ? '已更新' : '已添加')
     dialogVisible.value = false
     await loadChildren()
   } catch (e) {
     const detail = e.response && e.response.data && e.response.data.detail
     ElMessage.warning(detail || '保存失败')
+  } finally {
+    childSaving.value = false
   }
 }
 
@@ -253,9 +259,13 @@ async function removeChild(row) {
   try {
     await ElMessageBox.confirm(`确定删除「${row.nickname}」的档案吗？`, '提示', { type: 'warning' })
   } catch { return }
-  const r = await api.deleteChild(row.id)
-  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
-  await loadChildren()
+  try {
+    const r = await api.deleteChild(row.id)
+    ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
+    await loadChildren()
+  } catch (e) {
+    ElMessage.error('删除失败，请检查后端连接或该档案是否已有训练记录')
+  }
 }
 
 async function loadChildren() {
@@ -387,9 +397,13 @@ async function removeRecord(key) {
 }
 
 onMounted(async () => {
-  const [c, t] = await Promise.all([api.children(), api.tasks()])
-  children.value = c.data.children
-  tasks.value = t.data.tasks
+  try {
+    const [c, t] = await Promise.all([api.children(), api.tasks()])
+    children.value = c.data.children
+    tasks.value = t.data.tasks
+  } catch (e) {
+    ElMessage.error('档案或任务列表加载失败，请检查后端是否已启动')
+  }
   await loadVoice()
 })
 </script>
