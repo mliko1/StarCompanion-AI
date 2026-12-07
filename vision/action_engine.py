@@ -300,13 +300,14 @@ class ActionTracker:
     """
 
     def __init__(self, actions=None, amplitude_scale=1.0, speed_scale=1.0,
-                 allowed=None, protect=None, stable_frames=3):
+                 allowed=None, protect=None, stable_frames=3, min_score=0.0):
         self.actions = actions if actions is not None else load_actions()
         self.amplitude_scale = amplitude_scale
         self.speed_scale = speed_scale
         self.allowed = allowed
         self.protect = protect
         self.stable_frames = max(1, int(stable_frames))
+        self.min_score = float(min_score)   # 连续置信度门槛，过滤"刚蹭到阈值"的误判
         self._clap = ClapCounter(speed_scale=speed_scale)
         self._streak = {}
         self._last_frame_id = None
@@ -327,6 +328,8 @@ class ActionTracker:
             lms, self.actions, amplitude_scale=self.amplitude_scale,
             allowed=self.allowed, protect=self.protect, hands=hands)
         self.last_scores = scores
+        if self.min_score > 0:
+            hits = [h for h in hits if scores.get(h, 0.0) >= self.min_score]
         # 每帧都维护 clap 的 ratio 历史（骤降防伪需要"分开→合拢"的完整
         # 时序，不能只在单帧命中 clap 时才更新，否则高 ratio 入不了历史）。
         contact, ratio = clap_check(lms, self._clap.contact, hands=hands)

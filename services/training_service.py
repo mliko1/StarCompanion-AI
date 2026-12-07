@@ -48,9 +48,12 @@ MISS_TOLERANCE_SEC = 0.4
 # relaxed：放宽幅度/可见性门槛、减少稳定帧，适合动作幅度小或刚开始训练；
 # strict：收紧门槛、增加稳定帧，适合误判多时。
 SENSITIVITY = {
-    "relaxed":  {"amplitude": 0.80, "stable": 2, "visibility": 0.30, "miss_tol": 0.6},
-    "standard": {"amplitude": 1.00, "stable": 3, "visibility": None, "miss_tol": 0.4},
-    "strict":   {"amplitude": 1.15, "stable": 4, "visibility": 0.50, "miss_tol": 0.2},
+    "relaxed":  {"amplitude": 0.80, "stable": 2, "visibility": 0.30,
+                 "miss_tol": 0.6, "min_score": 0.42},
+    "standard": {"amplitude": 1.00, "stable": 3, "visibility": None,
+                 "miss_tol": 0.4, "min_score": 0.52},
+    "strict":   {"amplitude": 1.15, "stable": 4, "visibility": 0.50,
+                 "miss_tol": 0.2, "min_score": 0.65},
 }
 
 # 瞬时动作：用「原始关键点」识别（平滑会抹掉拍手这种瞬间合掌的峰值）
@@ -515,6 +518,7 @@ class TrainingService:
             allowed=target_set,
             protect=target_set,
             stable_frames=cfg["stable"],
+            min_score=cfg["min_score"],
         )
 
     # ---------- 动作类任务 ----------

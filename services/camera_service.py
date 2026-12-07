@@ -26,7 +26,8 @@ if VISION_DIR not in sys.path:
     sys.path.insert(0, VISION_DIR)
 
 from pose_utils import (  # noqa: E402
-    LandmarkSmoother, POSE_CONNECTIONS_DISPLAY, draw_pos, point_reliable,
+    AdaptiveLandmarkSmoother, POSE_CONNECTIONS_DISPLAY, associate_hands,
+    draw_pos, point_reliable, select_primary_pose,
 )
 # 注意：MediaPipe 底层无法打开含中文的绝对路径，必须用相对路径
 # （配合 start() 里的 os.chdir(ROOT) 保证相对路径正确解析）。
@@ -34,6 +35,9 @@ MODEL_PATH = os.path.join("vision", "models", "pose_landmarker_full.task")
 HAND_MODEL_PATH = os.path.join("vision", "models", "hand_landmarker.task")
 
 SMOOTH_ALPHA = 0.35
+# 更高输入分辨率让远处/小个头儿童的关键点更清晰；CPU 上 960x720 是精度与帧率的平衡点
+CAPTURE_WIDTH = 960
+CAPTURE_HEIGHT = 720
 MAX_ALIGN_FRAMES = 8  # 姿态/手部按帧号对齐时最多保留几帧历史
 
 
@@ -59,8 +63,11 @@ class CameraService:
         self.smoothed_lms = None      # 平滑关键点（持续动作用）
         self.raw_lms = None           # 原始关键点（拍手等快动作用）
         self.hand_landmarks = {}      # {'L': [21点], 'R': [21点]}，与 pose 帧号对齐
-        # 复用公共平滑器：置信度不足(visibility<=0.3)或出画的关键点锁定不更新
-        self.smoother = LandmarkSmoother(alpha=SMOOTH_ALPHA, min_visibility=0.3)
+        # 自适应平滑：慢动作更稳、快动作跟得上；出画/低置信关键点锁定不更新
+        self.smoother = AdaptiveLandmarkSmoother(alpha=SMOOTH_ALPHA,
+                                                 min_visibility=0.3)
+        self._last_raw_lms = None   # 多人锁定用上一帧目标姿态
+        self._last_ts_ms = None     # 自适应平滑所需帧间隔
         self.landmarker = None
         self.hand_landmarker = None
         self.frame_seq = 0            # 每读一帧自增，供上层去重（同一帧只消费一次）
@@ -84,15 +91,23 @@ class CameraService:
     def _on_result(self, result, _image, ts_ms):
         value = None
         if result.pose_landmarks:
-            value = (result.pose_landmarks[0],
-                     self.smoother.update(result.pose_landmarks[0]))
-            self.raw_lms, self.smoothed_lms = value
+            # 多人场景锁定同一个目标：最大、最居中、与上一帧连续的人体
+            chosen = select_primary_pose(result.pose_landmarks,
+                                         self._last_raw_lms)
+            if chosen is not None:
+                dt = ((ts_ms - self._last_ts_ms) / 1000.0
+                      if self._last_ts_ms else 1.0 / 30.0)
+                dt = min(max(dt, 1.0 / 120.0), 0.2)
+                smoothed = self.smoother.update(chosen, dt=dt)
+                value = (chosen, smoothed)
+                self._last_raw_lms = chosen
+                self._last_ts_ms = ts_ms
+                self.raw_lms, self.smoothed_lms = value
         self._cache(self._pose_cache, ts_ms, value)
 
     def _on_hand_result(self, result, _image, ts_ms):
-        """手部 21 点回调。MediaPipe 的 handedness 假设输入是镜像自拍，
-        本项目送的是原始帧，所以左右标签要对调。"""
-        hands = {}
+        """缓存手部 21 点与标签；左右手会在 get_detection 里按手腕几何关联。"""
+        hands = []
         if result.hand_landmarks:
             for i, lms in enumerate(result.hand_landmarks):
                 label = "unknown"
@@ -100,8 +115,7 @@ class CameraService:
                     cats = result.handedness[i]
                     if cats:
                         label = cats[0].category_name
-                side = "L" if label == "Right" else "R" if label == "Left" else "?"
-                hands[side] = lms
+                hands.append((lms, label))
         self._cache(self._hand_cache, ts_ms, hands)
 
     def start(self):
@@ -119,8 +133,9 @@ class CameraService:
             self.error = "无法打开摄像头（可能被其他程序占用或未授权）"
             return {"ok": False, "msg": self.error}
 
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAPTURE_WIDTH)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAPTURE_HEIGHT)
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
 
         try:
             options = vision.PoseLandmarkerOptions(
@@ -258,17 +273,26 @@ class CameraService:
         frame_id 是采集帧序号，上层据此确保同一帧只被训练循环消费一次，
         避免轮询比摄像头快时重复计数。
         """
-        ts = next(reversed(self._pose_cache), None)
+        # 跳过回调为空的帧，避免短暂漏检就说"没检测到人"
+        ts = None
+        for candidate in reversed(self._pose_cache):
+            if self._pose_cache[candidate]:
+                ts = candidate
+                break
         if ts is None:
             return {"frame_id": self.frame_seq, "lms": None,
                     "raw": None, "hands": None}
-        pose = self._pose_cache.get(ts)
-        hands = self._hand_cache.get(ts)
+        pose = self._pose_cache[ts]
+        hands = None
+        hand_ts = max((t for t in self._hand_cache if t <= ts), default=None)
+        if hand_ts is not None:
+            entries = self._hand_cache.get(hand_ts) or []
+            hands = associate_hands([h[0] for h in entries], pose[0]) or None
         return {
             "frame_id": self._frame_ts.get(ts, self.frame_seq),
             "lms": pose[1] if pose else None,
             "raw": pose[0] if pose else None,
-            "hands": hands or None,
+            "hands": hands,
         }
 
     def start_recording(self, session_code):

@@ -209,3 +209,108 @@ class LandmarkSmoother:
                 )
             # 不可靠：保持最后可靠位置，不更新
         return self.smoothed
+
+
+class AdaptiveLandmarkSmoother:
+    """自适应关键点平滑：慢动作强平滑、快动作弱平滑。
+
+    固定 alpha 要么抖动（alpha 大）要么拖尾（alpha 小）。这里按关键点
+    相对上一帧的移动速度动态调 alpha：静止时更稳，快速挥手/拍手时跟得上。
+    """
+
+    def __init__(self, alpha=0.28, speed_gain=0.12, min_alpha=0.10,
+                 max_alpha=0.9, edge_alpha=0.16, edge_margin=0.06,
+                 min_visibility=0.3):
+        self.alpha = alpha
+        self.speed_gain = speed_gain
+        self.min_alpha = min_alpha
+        self.max_alpha = max_alpha
+        self.edge_alpha = edge_alpha
+        self.edge_margin = edge_margin
+        self.min_visibility = min_visibility
+        self.smoothed = None
+
+    def reset(self):
+        self.smoothed = None
+
+    def update(self, new_lms, dt=1.0 / 30.0):
+        if self.smoothed is None or len(self.smoothed) != len(new_lms):
+            self.smoothed = list(new_lms)
+            return self.smoothed
+        step = max(float(dt or 0.0), 1e-3)
+        for i, lm in enumerate(new_lms):
+            prev = self.smoothed[i]
+            if not point_reliable(lm, self.min_visibility):
+                continue
+            speed = math.hypot(lm.x - prev.x, lm.y - prev.y) / step
+            a = self.alpha + self.speed_gain * speed
+            a = min(self.max_alpha, max(self.min_alpha, a))
+            if self.edge_margin and near_edge(lm, self.edge_margin):
+                a = min(a, self.edge_alpha)
+            self.smoothed[i] = type(lm)(
+                x=a * lm.x + (1 - a) * prev.x,
+                y=a * lm.y + (1 - a) * prev.y,
+                z=a * lm.z + (1 - a) * prev.z,
+                visibility=lm.visibility,
+            )
+        return self.smoothed
+
+
+def _pose_score(lms, prev=None):
+    """人体候选打分：可见范围大、靠近画面中心、与上一帧位置连续者胜出。"""
+    visible = [lm for lm in lms if point_reliable(lm)]
+    if len(visible) < 5:
+        return -1.0
+    xs = [lm.x for lm in visible]
+    ys = [lm.y for lm in visible]
+    area = max(1e-4, (max(xs) - min(xs)) * (max(ys) - min(ys)))
+    cx = (min(xs) + max(xs)) / 2
+    cy = (min(ys) + max(ys)) / 2
+    center = max(0.0, 1.0 - math.hypot(cx - 0.5, cy - 0.5) / 0.8)
+    bonus = 0.0
+    if prev is not None and len(prev) == len(lms):
+        keys = (11, 12, 13, 14, 15, 16, 23, 24)
+        dist = sum(math.hypot(lms[i].x - prev[i].x, lms[i].y - prev[i].y)
+                   for i in keys) / len(keys)
+        bonus = max(0.0, 0.08 * (1.0 - dist / 0.25))
+    return area * (0.7 + 0.3 * center) + bonus
+
+
+def select_primary_pose(poses, prev=None):
+    """多人场景锁定同一个目标：优先清晰、居中、位置连续的人体。"""
+    if not poses:
+        return None
+    return max(poses, key=lambda p: _pose_score(p, prev))
+
+
+def associate_hands(hands, pose_lms, handedness=None):
+    """把手部 21 点按最近手腕关联到姿态的 L/R，避免多人抢手或左右错配。
+
+    hands 为手部关键点列表；pose_lms 为已选中的姿态。
+    没有姿态时退回 MediaPipe handedness 标签（镜像约定：Right→L）。
+    """
+    if not hands:
+        return {}
+    if pose_lms is not None and len(pose_lms) > 16:
+        picked = {}
+        for idx, lms in enumerate(hands):
+            center = hand_center_21(lms)
+            if center is None:
+                continue
+            dl = math.hypot(center[0] - pose_lms[15].x,
+                            center[1] - pose_lms[15].y)
+            dr = math.hypot(center[0] - pose_lms[16].x,
+                            center[1] - pose_lms[16].y)
+            side = "L" if dl <= dr else "R"
+            dist = min(dl, dr)
+            if side not in picked or dist < picked[side][0]:
+                picked[side] = (dist, lms)
+        return {side: item[1] for side, item in picked.items()}
+    out = {}
+    for idx, lms in enumerate(hands):
+        label = ""
+        if handedness and idx < len(handedness) and handedness[idx]:
+            label = handedness[idx][0].category_name
+        side = "L" if label == "Right" else "R" if label == "Left" else "?"
+        out[side] = lms
+    return out
