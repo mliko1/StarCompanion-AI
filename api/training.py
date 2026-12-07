@@ -17,6 +17,7 @@ class StartRequest(BaseModel):
     prompt_level: int = 0
     hold_sec: float = 2.0
     voice_enabled: bool | None = None   # None=按提示等级自动决定
+    sensitivity: str | None = None      # relaxed / standard / strict
 
 
 class StartPlanRequest(BaseModel):
@@ -27,6 +28,7 @@ class StartPlanRequest(BaseModel):
     hold_sec: float = 2.0
     reps: list[int] | None = None   # 每个动作训练轮次，与 task_ids 等长
     voice_enabled: bool | None = None
+    sensitivity: str | None = None
 
 
 def start_plan_impl(req: StartPlanRequest):
@@ -37,7 +39,7 @@ def start_plan_impl(req: StartPlanRequest):
     """
     return training.start_plan(
         req.task_ids, req.child_id, req.scene_id, req.prompt_level,
-        req.hold_sec, req.reps, req.voice_enabled)
+        req.hold_sec, req.reps, req.voice_enabled, req.sensitivity)
 
 
 @router.post("/start-plan")
@@ -50,7 +52,8 @@ def start_plan_kebab(req: StartPlanRequest, request: Request = None):
 def start(req: StartRequest, request: Request = None):
     ownership.ensure_child_owned(request, req.child_id)
     return training.start(req.task_id, req.child_id, req.scene_id,
-                          req.prompt_level, req.hold_sec, req.voice_enabled)
+                          req.prompt_level, req.hold_sec, req.voice_enabled,
+                          req.sensitivity)
 
 
 @router.post("/start_plan")

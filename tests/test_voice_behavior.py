@@ -68,13 +68,39 @@ def test_recommend_route_uses_plan_mode():
     training.start_plan = lambda *a, **kw: captured.update(args=a, kwargs=kw) or {"ok": True}
     try:
         r = start_plan_impl(StartPlanRequest(
-            task_ids=["a", "b"], reps=[2, 1], prompt_level=3, voice_enabled=True))
+            task_ids=["a", "b"], reps=[2, 1], prompt_level=3,
+            voice_enabled=True, sensitivity="strict"))
         assert r["ok"] is True
         assert captured["args"][0] == ["a", "b"]
         assert captured["args"][5] == [2, 1]
         assert captured["args"][6] is True
+        assert captured["args"][7] == "strict"
     finally:
         training.start_plan = old
+
+
+def test_sensitivity_levels():
+    old = (training.sensitivity, training.miss_tolerance, training.effective)
+    try:
+        training.effective = {}
+        training._set_sensitivity("relaxed")
+        relaxed = training._make_action_tracker("raise_right")
+        assert relaxed.stable_frames == 2
+        assert relaxed.amplitude_scale < 1.0
+        assert all(a.get("min_visibility") == 0.3 for a in relaxed.actions)
+
+        training._set_sensitivity("standard")
+        standard = training._make_action_tracker("raise_right")
+        assert standard.stable_frames == 3
+        assert standard.amplitude_scale == 1.0
+
+        training._set_sensitivity("strict")
+        strict = training._make_action_tracker("raise_right")
+        assert strict.stable_frames == 4
+        assert strict.amplitude_scale > 1.0
+        assert strict.actions[0].get("min_visibility") == 0.50
+    finally:
+        training.sensitivity, training.miss_tolerance, training.effective = old
 
 
 def main():

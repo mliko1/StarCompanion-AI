@@ -61,6 +61,14 @@
           <el-switch v-model="voiceEnabled" active-text="开" inactive-text="关" />
           <span class="field-hint">默认按「所需提示」自动决定（语音提示及以上才播），也可手动开关；音色与家长录音在「档案与设置」里调整。</span>
         </el-form-item>
+        <el-form-item label="识别灵敏度">
+          <el-select v-model="sensitivity" style="width: 100%">
+            <el-option label="宽松（更容易识别）" value="relaxed" />
+            <el-option label="标准" value="standard" />
+            <el-option label="严格（减少误判）" value="strict" />
+          </el-select>
+          <div class="field-hint">网页端与儿童桌面端使用同一套识别规则；孩子动作幅度小建议选宽松。</div>
+        </el-form-item>
         <el-form-item v-if="selectedTask && selectedTask.type === 'skill'" label="自定义物品候选">
           <div class="cont-tags">
             <el-tag v-for="c in containerCandidates" :key="c" size="small"
@@ -146,6 +154,7 @@ const taskId = ref('')
 const sceneId = ref('')
 const promptLevel = ref(0)
 const voiceEnabled = ref(false)
+const sensitivity = ref('relaxed')   // 与桌面端共用：relaxed / standard / strict
 // 语音开关与提示等级解耦：默认仅「语音提示」及以上等级播报，家长可手动覆盖
 watch(promptLevel, (v) => { voiceEnabled.value = (v >= 2) }, { immediate: true })
 const autoScreen = ref(true)
@@ -255,7 +264,7 @@ async function startOne(p) {
   const r = await api.startTraining({
     task_id: p.task_id, scene_id: sceneId.value || null,
     prompt_level: promptLevel.value, hold_sec: 2.0,
-    voice_enabled: voiceEnabled.value,
+    voice_enabled: voiceEnabled.value, sensitivity: sensitivity.value,
   })
   ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg || '已开始训练' })
   refreshStatus()
@@ -273,7 +282,7 @@ async function startRecommended() {
       child_id: status.value && status.value.child_id,
       scene_id: sceneId.value || null,
       prompt_level: promptLevel.value,
-      voice_enabled: voiceEnabled.value,
+      voice_enabled: voiceEnabled.value, sensitivity: sensitivity.value,
       hold_sec: 2.0,
       task_ids,
       reps,
@@ -292,7 +301,8 @@ async function start() {
   try {
     const r = await api.startTraining({
       task_id: taskId.value, scene_id: sceneId.value || null,
-      prompt_level: promptLevel.value, voice_enabled: voiceEnabled.value, hold_sec: 2.0,
+      prompt_level: promptLevel.value, voice_enabled: voiceEnabled.value,
+      sensitivity: sensitivity.value, hold_sec: 2.0,
     })
     ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
   } catch (e) {

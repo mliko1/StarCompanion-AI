@@ -44,6 +44,15 @@ DEFAULT_HOLD_SEC = 1.5
 # 避免关键点轻微抖动导致"做对了却永远完不成"
 MISS_TOLERANCE_SEC = 0.4
 
+# 识别灵敏度（网页端与桌面端使用同一套档位）
+# relaxed：放宽幅度/可见性门槛、减少稳定帧，适合动作幅度小或刚开始训练；
+# strict：收紧门槛、增加稳定帧，适合误判多时。
+SENSITIVITY = {
+    "relaxed":  {"amplitude": 0.80, "stable": 2, "visibility": 0.30, "miss_tol": 0.6},
+    "standard": {"amplitude": 1.00, "stable": 3, "visibility": None, "miss_tol": 0.4},
+    "strict":   {"amplitude": 1.15, "stable": 4, "visibility": 0.50, "miss_tol": 0.2},
+}
+
 # 瞬时动作：用「原始关键点」识别（平滑会抹掉拍手这种瞬间合掌的峰值）
 # 持续动作（举手等）：仍用「平滑关键点」，配合 hold_sec 防抖更稳
 INSTANT_ACTIONS = {"clap", "clap_overhead", "wave_left", "wave_right", "wave_both"}
@@ -122,6 +131,8 @@ class TrainingService:
         # 个体化适应状态
         self.personal_profile = None   # PersonalProfile（纯逻辑对象）
         self.effective = {}            # 有效个体化参数 {param_key: value}
+        self.sensitivity = "relaxed"   # 识别灵敏度档位
+        self.miss_tolerance = MISS_TOLERANCE_SEC
 
     # ---------- 对外接口 ----------
     @staticmethod
@@ -137,11 +148,18 @@ class TrainingService:
             return voice_enabled.lower() in ("1", "true", "yes", "on")
         return bool(voice_enabled)
 
+    def _set_sensitivity(self, sensitivity):
+        key = sensitivity if sensitivity in SENSITIVITY else "relaxed"
+        self.sensitivity = key
+        self.miss_tolerance = SENSITIVITY[key]["miss_tol"]
+        return key
+
     def start(self, task_id, child_id=None, scene_id=None, prompt_level=0,
-              hold_sec=DEFAULT_HOLD_SEC, voice_enabled=None):
+              hold_sec=DEFAULT_HOLD_SEC, voice_enabled=None, sensitivity=None):
         if self.state == "running":
             return {"ok": False, "msg": "已有训练在进行中，请先结束"}
         tts.set_enabled(self._voice_on(voice_enabled, prompt_level))
+        self._set_sensitivity(sensitivity)
 
         self.plan_mode = False
 
@@ -219,7 +237,8 @@ class TrainingService:
                 "session_code": session_code}
 
     def start_plan(self, task_ids, child_id=None, scene_id=None, prompt_level=0,
-                   hold_sec=DEFAULT_HOLD_SEC, reps=None, voice_enabled=None):
+                   hold_sec=DEFAULT_HOLD_SEC, reps=None, voice_enabled=None,
+                   sensitivity=None):
         """方案模式：依次连续训练多个动作，练完一个自动进入下一个。
 
         reps：每个动作要练的轮次（与 task_ids 等长；缺省每动作 1 轮）。
@@ -228,6 +247,7 @@ class TrainingService:
         if self.state == "running":
             return {"ok": False, "msg": "已有训练在进行中，请先结束"}
         tts.set_enabled(self._voice_on(voice_enabled, prompt_level))
+        self._set_sensitivity(sensitivity)
 
         tasks = []
         for tid in task_ids:
@@ -470,6 +490,7 @@ class TrainingService:
             "completed_steps": self.completed_steps,
             "message": self.message,
             "voice_enabled": tts.is_enabled(),
+            "sensitivity": self.sensitivity,
             "plan_mode": self.plan_mode,
             "plan_index": self.plan_index,
             "plan_total": self.plan_total,
@@ -478,6 +499,23 @@ class TrainingService:
             "events": events.recent(20),
             "camera": camera.status(),
         }
+
+    def _make_action_tracker(self, target_action):
+        """按灵敏度档位 + 个体化参数构造动作检测器（两端共用同一套规则）。"""
+        cfg = SENSITIVITY.get(self.sensitivity, SENSITIVITY["relaxed"])
+        actions = action_engine.load_actions()
+        if cfg["visibility"] is not None:
+            actions = [dict(a, min_visibility=cfg["visibility"]) for a in actions]
+        target_set = {target_action} if target_action else None
+        return action_engine.ActionTracker(
+            actions=actions,
+            amplitude_scale=(self.effective.get("amplitude_scale", 1.0)
+                             * cfg["amplitude"]),
+            speed_scale=self.effective.get("speed_scale", 1.0),
+            allowed=target_set,
+            protect=target_set,
+            stable_frames=cfg["stable"],
+        )
 
     # ---------- 动作类任务 ----------
     def _run_action(self):
@@ -488,24 +526,12 @@ class TrainingService:
         target_action = adapt_action_for_hand(orig_action, hand)
         hold_scale = self.effective.get("hold_sec_scale", 1.0)
         effective_hold = scale_threshold(self.hold_sec, hold_scale)
-        amplitude_scale = self.effective.get("amplitude_scale", 1.0)
-        speed_scale = self.effective.get("speed_scale", 1.0)
         if target_action != orig_action:
             self.message = (f"开始训练：{self.task.name}"
                             f"（个体化：{orig_action}→{target_action}）")
         instant = target_action in INSTANT_ACTIONS
-        # 所有动作统一用有状态检测器：
-        # - allowed 白名单：训练"举左手"时只检测举左手，摸头等相似动作不参与；
-        # - protect 保护：目标动作不被其他动作的 excludes 压制；
-        # - 稳定性确认：连续几帧命中才算数，避免单帧抖动误记录；
-        # - clap 的骤降防伪由 ActionTracker 内部保留。
-        target_set = {target_action} if target_action else None
-        tracker = action_engine.ActionTracker(
-            amplitude_scale=amplitude_scale,
-            speed_scale=speed_scale,
-            allowed=target_set,
-            protect=target_set,
-        )
+        # allowed 白名单只检测目标动作；clap 的骤降防伪由 ActionTracker 保留。
+        tracker = self._make_action_tracker(target_action)
         miss_since = None  # 最近一次 miss 的起始时间（用于抖动容差）
         self.action_frames = 0      # 每个动作重新统计命中率（置信度）
         self.action_hits = 0
@@ -556,11 +582,10 @@ class TrainingService:
                     return True
             else:
                 self.detected_now = False
-                # 容差：短暂 miss（< MISS_TOLERANCE_SEC）不重置计时，
-                # 只有连续 miss 超过容差才重新计时
+                # 容差：短暂 miss 不重置计时，只有连续 miss 超过档位容差才重新计时
                 if miss_since is None:
                     miss_since = now
-                elif now - miss_since > MISS_TOLERANCE_SEC:
+                elif now - miss_since > self.miss_tolerance:
                     self.hold_start = None
                     miss_since = now
             time.sleep(0.05)

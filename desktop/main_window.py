@@ -20,10 +20,10 @@ import time
 import urllib.error
 import urllib.request
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -31,6 +31,7 @@ BACKEND = "http://127.0.0.1:8000"
 TOKEN_FILE = os.path.join(os.environ.get("APPDATA", "."), "星伴AI", "desktop_token.txt")
 KIND_CN = {"strengthen": "需加强", "consolidate": "巩固",
            "new": "新动作", "review": "复习"}
+SENSITIVITY_KEYS = {"宽松": "relaxed", "标准": "standard", "严格": "strict"}
 
 
 def _clear_token():
@@ -99,8 +100,14 @@ def http_post(path, payload, timeout=30):
 
 
 class MainWindow(QMainWindow):
+    # 子线程里只能发信号，不能直接操作 QWidget/QTimer
+    _start_done = Signal(object, object, object, object)
+    _camera_msg = Signal(str)
+
     def __init__(self):
         super().__init__()
+        self._start_done.connect(self._finish_start)
+        self._camera_msg.connect(self._set_camera_msg)
         self.setWindowTitle("星伴AI · 训练")
         self.resize(640, 860)
         self.setMinimumSize(560, 720)
@@ -108,6 +115,7 @@ class MainWindow(QMainWindow):
         self._last_status = None
         self._plan_start_time = None
         self.voice_enabled = False   # 语音播报默认关，家长可在界面勾选
+        self._starting = False       # 启动请求进行中，避免重复点击
 
         self._apply_theme()
 
@@ -212,8 +220,15 @@ class MainWindow(QMainWindow):
         btn_row.setSpacing(14)
         btn_row.addWidget(self.start_btn, 1)
         btn_row.addWidget(self.stop_btn, 1)
+        self.sensitivity_combo = QComboBox()
+        self.sensitivity_combo.addItems(list(SENSITIVITY_KEYS.keys()))
+        self.sensitivity_combo.setCurrentText("宽松")
+        self.sensitivity_combo.setToolTip(
+            "宽松：动作幅度小也更容易识别；严格：减少误判")
         voice_row = QHBoxLayout()
         voice_row.addWidget(self.voice_check)
+        voice_row.addWidget(QLabel("识别灵敏度"))
+        voice_row.addWidget(self.sensitivity_combo)
         voice_row.addStretch(1)
 
         root.addWidget(header)
@@ -233,15 +248,17 @@ class MainWindow(QMainWindow):
         # 打开大屏/儿童端即自动启用摄像头，不必先在训练端点「开始训练」
         threading.Thread(target=self._auto_start_camera, daemon=True).start()
 
+    def _set_camera_msg(self, text):
+        self.status_label.setText(text)
+
     def _auto_start_camera(self):
         try:
             r = http_post("/api/camera/start", {}, timeout=20)
             if r and r.get("ok") is False:
-                self.after(0, lambda: self.status_label.setText(
-                    f"摄像头启动失败：{r.get('msg', '请检查设备连接')}"))
-        except Exception as e:
-            self.after(0, lambda: self.status_label.setText(
-                "摄像头启动失败，请确认后端已启动并检查设备连接"))
+                self._camera_msg.emit(
+                    f"摄像头启动失败：{r.get('msg', '请检查设备连接')}")
+        except Exception:
+            self._camera_msg.emit("摄像头启动失败，请确认后端已启动并检查设备连接")
 
     def after(self, ms, fn):
         """模拟 Tk after，用 Qt 定时器把子线程更新切回主线程。"""
@@ -380,40 +397,38 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(self._plan):
             return
         p = self._plan[row]
-        try:
-            resp = http_post("/api/training/start_plan", {
-                "task_ids": [p["task_id"]], "reps": [p.get("reps", 1)],
-                "voice_enabled": self.voice_enabled,
-            })
-        except Exception as e:
-            QMessageBox.critical(self, "启动失败", f"无法启动训练：{e}")
-            return
-        if not resp.get("ok"):
-            QMessageBox.warning(self, "启动失败", resp.get("msg", "未知错误"))
-            return
-        self._plan_start_time = time.time()
-        self.start_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
-        self.poll_timer.start()
-        self.status_label.setText(f"已开始：{p.get('name')}")
+        self._begin_start([p["task_id"]], [p.get("reps", 1)], p.get("name"))
 
     # ---------- 开始 / 结束 ----------
-    def start_plan(self):
-        if not self._plan:
-            QMessageBox.warning(self, "提示", "暂无训练计划，无法开始")
+    def _begin_start(self, task_ids, reps, label=None):
+        """先给可见反馈，再把耗时的摄像头/模型加载放到后台线程。"""
+        if getattr(self, "_starting", False):
             return
-        task_ids = [p["task_id"] for p in self._plan]
-        reps = [p.get("reps", 1) for p in self._plan]
+        self._starting = True
+        self.start_btn.setEnabled(False)
+        self.start_btn.setText("启动中…")
+        self.status_label.setText("正在启动训练，准备摄像头与识别模型，请稍候…")
+        sensitivity = SENSITIVITY_KEYS.get(
+            self.sensitivity_combo.currentText(), "relaxed")
+        threading.Thread(
+            target=self._start_worker,
+            args=(task_ids, reps, label, sensitivity), daemon=True).start()
+
+    def _start_worker(self, task_ids, reps, label, sensitivity):
+        payload = {"task_ids": task_ids, "reps": reps,
+                   "voice_enabled": self.voice_enabled,
+                   "sensitivity": sensitivity}
+        camera_error = None
         try:
-            http_post("/api/camera/start", {}, timeout=15)
-        except Exception:
-            pass
-        try:
-            resp = http_post("/api/training/start_plan",
-                             {"task_ids": task_ids, "reps": reps,
-                              "voice_enabled": self.voice_enabled})
+            http_post("/api/camera/start", {}, timeout=20)
         except Exception as e:
-            # 首次开摄像头+加载模型可能较慢；超时后确认后端实际状态
+            camera_error = str(e)
+        resp = None
+        error = None
+        try:
+            resp = http_post("/api/training/start_plan", payload, timeout=60)
+        except Exception as e:
+            # 首次开摄像头+加载模型较慢时，超时后确认后端实际状态
             try:
                 st = http_get("/api/training/status")
             except Exception:
@@ -421,26 +436,41 @@ class MainWindow(QMainWindow):
             if st.get("state") == "running":
                 resp = {"ok": True, "msg": st.get("message") or "训练中"}
             else:
-                QMessageBox.critical(self, "启动失败", f"无法启动训练：{e}")
-                return
-        if not resp.get("ok"):
-            # 后端残留上次未结束的训练时，自动终止旧的并重试一次
-            if "已有训练" in (resp.get("msg") or ""):
-                try:
-                    http_post("/api/training/stop", {}, timeout=15)
-                    resp = http_post("/api/training/start_plan",
-                                     {"task_ids": task_ids, "reps": reps,
-                                      "voice_enabled": self.voice_enabled})
-                except Exception:
-                    pass
-        if not resp.get("ok"):
-            QMessageBox.warning(self, "启动失败", resp.get("msg", "未知错误"))
+                error = str(e)
+        if resp is not None and not resp.get("ok") and "已有训练" in (resp.get("msg") or ""):
+            # 后端残留上次未结束的训练：清掉后重试一次
+            try:
+                http_post("/api/training/stop", {}, timeout=15)
+                resp = http_post("/api/training/start_plan", payload, timeout=60)
+            except Exception as e:
+                error = str(e)
+        self._start_done.emit(resp, error, camera_error, label)
+
+    def _finish_start(self, resp, error, camera_error, label):
+        self._starting = False
+        self.start_btn.setText("开始训练")
+        self.start_btn.setEnabled(True)
+        if not resp or not resp.get("ok"):
+            detail = (resp or {}).get("msg") or error or "未知错误"
+            if camera_error:
+                detail += f"（摄像头：{camera_error}）"
+            self.status_label.setText("启动失败：" + detail)
+            QMessageBox.warning(self, "启动失败", detail)
             return
         self._plan_start_time = time.time()
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.poll_timer.start()
-        self.status_label.setText(resp.get("msg", "训练中"))
+        prefix = f"已开始：{label}　" if label else ""
+        self.status_label.setText(prefix + resp.get("msg", "训练中"))
+
+    def start_plan(self):
+        if not self._plan:
+            QMessageBox.warning(self, "提示", "暂无训练计划，无法开始")
+            return
+        task_ids = [p["task_id"] for p in self._plan]
+        reps = [p.get("reps", 1) for p in self._plan]
+        self._begin_start(task_ids, reps)
 
     def stop_training(self):
         self.poll_timer.stop()
