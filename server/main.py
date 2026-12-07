@@ -26,6 +26,7 @@ from api import reports as reports_api
 from api import training as training_api
 from database import crud
 from database.db import init_db
+from services import ownership
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIST = os.path.join(ROOT, "frontend", "dist")
@@ -121,8 +122,9 @@ def list_children(request: Request):
 
 
 @app.get("/api/plan")
-def get_plan(child_id: int | None = None):
+def get_plan(child_id: int | None = None, request: Request = None):
     """个性化训练方案推荐（基于该儿童历史完成情况）。"""
+    ownership.ensure_child_owned(request, child_id)
     from core.plan import build_plan
     return build_plan(child_id)
 
@@ -182,7 +184,8 @@ def create_child(req: ChildRequest, request: Request):
 
 
 @app.put("/api/children/{child_id}")
-def update_child(child_id: int, req: ChildRequest):
+def update_child(child_id: int, req: ChildRequest, request: Request = None):
+    ownership.ensure_child_owned(request, child_id)
     c = crud.update_child(child_id, req.nickname, req.birth_year,
                           req.gender, req.notes)
     if not c:
@@ -191,7 +194,8 @@ def update_child(child_id: int, req: ChildRequest):
 
 
 @app.delete("/api/children/{child_id}")
-def delete_child(child_id: int):
+def delete_child(child_id: int, request: Request = None):
+    ownership.ensure_child_owned(request, child_id)
     ok = crud.delete_child(child_id)
     return {"ok": ok, "msg": "已删除" if ok else "删除失败：档案不存在或已有训练记录"}
 

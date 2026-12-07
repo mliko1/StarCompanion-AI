@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """训练控制接口：开始 / 暂停 / 恢复 / 结束 / 状态。"""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from services import ownership
 from services.training_service import training
 
 router = APIRouter(prefix="/api/training", tags=["training"])
@@ -53,19 +54,22 @@ def start_plan_impl(req: StartPlanRequest):
 
 
 @router.post("/start-plan")
-def start_plan_kebab(req: StartPlanRequest):
+def start_plan_kebab(req: StartPlanRequest, request: Request = None):
+    ownership.ensure_child_owned(request, req.child_id)
     return start_plan_impl(req)
 
 
 @router.post("/start")
-def start(req: StartRequest):
+def start(req: StartRequest, request: Request = None):
+    ownership.ensure_child_owned(request, req.child_id)
     return training.start(req.task_id, req.child_id, req.scene_id,
                           req.prompt_level, req.hold_sec)
 
 
 @router.post("/start_plan")
-def start_plan(req: StartPlanRequest):
+def start_plan(req: StartPlanRequest, request: Request = None):
     """方案模式：依次连续训练多个动作（练完一个自动进入下一个）。"""
+    ownership.ensure_child_owned(request, req.child_id)
     return training.start_plan(req.task_ids, req.child_id, req.scene_id,
                                req.prompt_level, req.hold_sec, req.reps)
 

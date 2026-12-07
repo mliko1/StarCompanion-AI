@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from api.auth import token_of
 from database import crud
 from database.db import SessionLocal as report_session_local
-from services import report_service
+from services import ownership, report_service
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -32,7 +32,7 @@ def _visible_child_ids(request: Request):
 
 def _check_child(request: Request, child_id):
     if child_id is not None and child_id not in _visible_child_ids(request):
-        raise HTTPException(status_code=403, detail="无权访问该儿童档案")
+        raise HTTPException(status_code=404, detail="无权访问该儿童档案")
 
 
 def _check_session(request: Request, session_id):
@@ -107,8 +107,9 @@ def report_history(request: Request, child_id: int | None = None,
 
 
 @router.get("/saved/{report_id}")
-def saved_report(report_id: int):
+def saved_report(report_id: int, request: Request = None):
     """读取已保存的报告快照（训练当场生成的原文）。"""
+    ownership.ensure_report_owned(request, report_id)
     from services.professional_report import get_saved
     r = get_saved(report_id)
     if not r:
@@ -117,8 +118,9 @@ def saved_report(report_id: int):
 
 
 @router.get("/latest_session")
-def latest_session(child_id: int | None = None):
+def latest_session(child_id: int | None = None, request: Request = None):
     """最近一次训练记录 id（用于事后查看专业报告）。"""
+    ownership.ensure_child_owned(request, child_id)
     from database.db import SessionLocal
     from database import models
     db = SessionLocal()
@@ -133,8 +135,13 @@ def latest_session(child_id: int | None = None):
 
 
 @router.get("/vision")
-def vision(limit: int = 100, pending_only: bool = False):
-    return {"records": report_service.list_vision_detailed(limit, pending_only)}
+def vision(request: Request, limit: int = 100, pending_only: bool = False):
+    """视觉识别记录（按归属过滤，防止越权查看他人孩子的识别结果与视频）。"""
+    allowed = set(_visible_child_ids(request))
+    sid_child = ownership.session_child_map()
+    records = [r for r in report_service.list_vision_detailed(limit, pending_only)
+               if sid_child.get(r.get("session_id")) in allowed]
+    return {"records": records}
 
 
 class ReviewRequest(BaseModel):
@@ -199,12 +206,13 @@ def _apply_review_to_profile(vision_record_id, req, db=None):  # noqa: C901
 
 
 @router.post("/review")
-def review(req: ReviewRequest):
+def review(req: ReviewRequest, request: Request = None):
     """单次事务写入：复核记录 + 个体化回流 + 不确定会话确认。
 
     原来三段各自开会话提交，中途失败会留下"复核已记、状态没改"的不一致快照；
     现在统一在一个 Session 里，任一步失败整体回滚。
     """
+    ownership.ensure_vision_owned(request, req.vision_record_id)
     from database import models
 
     db = report_session_local()
