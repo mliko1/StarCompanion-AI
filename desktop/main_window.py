@@ -222,9 +222,9 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.stop_btn, 1)
         self.sensitivity_combo = QComboBox()
         self.sensitivity_combo.addItems(list(SENSITIVITY_KEYS.keys()))
-        self.sensitivity_combo.setCurrentText("宽松")
+        self.sensitivity_combo.setCurrentText("标准")
         self.sensitivity_combo.setToolTip(
-            "宽松：动作幅度小也更容易识别；严格：减少误判")
+            "宽松：动作幅度小也更容易识别；标准：默认，兼顾精度与召回；严格：减少误判")
         voice_row = QHBoxLayout()
         voice_row.addWidget(self.voice_check)
         voice_row.addWidget(QLabel("识别灵敏度"))
@@ -409,7 +409,7 @@ class MainWindow(QMainWindow):
         self.start_btn.setText("启动中…")
         self.status_label.setText("正在启动训练，准备摄像头与识别模型，请稍候…")
         sensitivity = SENSITIVITY_KEYS.get(
-            self.sensitivity_combo.currentText(), "relaxed")
+            self.sensitivity_combo.currentText(), "standard")
         threading.Thread(
             target=self._start_worker,
             args=(task_ids, reps, label, sensitivity), daemon=True).start()

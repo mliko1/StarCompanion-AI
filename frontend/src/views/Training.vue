@@ -64,7 +64,7 @@
         <el-form-item label="识别灵敏度">
           <el-select v-model="sensitivity" style="width: 100%">
             <el-option label="宽松（更容易识别）" value="relaxed" />
-            <el-option label="标准" value="standard" />
+            <el-option label="标准（默认）" value="standard" />
             <el-option label="严格（减少误判）" value="strict" />
           </el-select>
           <div class="field-hint">网页端与儿童桌面端使用同一套识别规则；孩子动作幅度小建议选宽松。</div>
@@ -154,7 +154,7 @@ const taskId = ref('')
 const sceneId = ref('')
 const promptLevel = ref(0)
 const voiceEnabled = ref(false)
-const sensitivity = ref('relaxed')   // 与桌面端共用：relaxed / standard / strict
+const sensitivity = ref('standard')  // 与桌面端共用：relaxed / standard / strict
 // 语音开关与提示等级解耦：默认仅「语音提示」及以上等级播报，家长可手动覆盖
 watch(promptLevel, (v) => { voiceEnabled.value = (v >= 2) }, { immediate: true })
 const autoScreen = ref(true)

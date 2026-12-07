@@ -14,6 +14,7 @@ import action_engine  # noqa: E402
 from pose_utils import (  # noqa: E402
     AdaptiveLandmarkSmoother, associate_hands, select_primary_pose,
 )
+from services.training_service import SENSITIVITY  # noqa: E402
 
 Pt = namedtuple("Pt", ["x", "y", "z", "visibility"])
 
@@ -77,6 +78,15 @@ def test_action_tracker_min_score_gate():
         assert strict.detect(lms, 1.0, frame_id=1) == []
     finally:
         action_engine.detect_actions_with_scores = old
+
+
+def test_sensitivity_thresholds_are_calibrated():
+    # 内置标注基准：置信度门槛超过 0.54 后召回明显下降，0.65 只剩 0.424。
+    assert SENSITIVITY["relaxed"]["min_score"] == 0.52
+    assert SENSITIVITY["standard"]["min_score"] == 0.52
+    assert SENSITIVITY["strict"]["min_score"] == 0.54
+    assert SENSITIVITY["strict"]["amplitude"] > SENSITIVITY["standard"]["amplitude"]
+    assert SENSITIVITY["strict"]["stable"] > SENSITIVITY["standard"]["stable"]
 
 
 def main():
