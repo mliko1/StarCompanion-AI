@@ -23,7 +23,7 @@ import urllib.request
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+    QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -107,6 +107,7 @@ class MainWindow(QMainWindow):
         self._plan = []                 # 推荐方案 [{task_id,name,kind,reason,rate}]
         self._last_status = None
         self._plan_start_time = None
+        self.voice_enabled = False   # 语音播报默认关，家长可在界面勾选
 
         self._apply_theme()
 
@@ -184,6 +185,8 @@ class MainWindow(QMainWindow):
         plan_title.setObjectName("section")
         self.plan_list = QListWidget()
         self.plan_list.setObjectName("planList")
+        self.plan_list.itemClicked.connect(self.on_plan_clicked)
+        self.plan_list.itemDoubleClicked.connect(self.start_one)
         plan_box.addWidget(plan_title)
         plan_box.addWidget(self.plan_list, 1)
 
@@ -201,16 +204,24 @@ class MainWindow(QMainWindow):
         self.stop_btn.setObjectName("stopBtn")
         self.stop_btn.clicked.connect(self.stop_training)
         self.stop_btn.setEnabled(False)
+        self.voice_check = QCheckBox("语音播报")
+        self.voice_check.setObjectName("voiceCheck")
+        self.voice_check.setChecked(False)
+        self.voice_check.toggled.connect(self._on_voice_toggled)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(14)
         btn_row.addWidget(self.start_btn, 1)
         btn_row.addWidget(self.stop_btn, 1)
+        voice_row = QHBoxLayout()
+        voice_row.addWidget(self.voice_check)
+        voice_row.addStretch(1)
 
         root.addWidget(header)
         root.addWidget(monitor_card)
         root.addWidget(plan_card, 1)
         root.addWidget(self.status_label)
         root.addLayout(btn_row)
+        root.addLayout(voice_row)
         self.setCentralWidget(central)
 
         self.poll_timer = QTimer(self)
@@ -286,6 +297,7 @@ class MainWindow(QMainWindow):
             }
             #planList::item:selected { background: #e8efff; color: #2457bd; }
             #status { font-size: 14px; color: #6b7391; }
+            #voiceCheck { font-size: 13px; color: #6b7391; }
             #startBtn {
                 font-size: 21px; font-weight: 800; padding: 16px; border-radius: 16px;
                 color: #fff; border: none;
@@ -346,6 +358,45 @@ class MainWindow(QMainWindow):
             self.status_label.setText(
                 "检测到上次训练未结束，点「结束」即可终止")
 
+    # ---------- 推荐项交互 ----------
+    def _on_voice_toggled(self, checked):
+        self.voice_enabled = bool(checked)
+        self.status_label.setText(
+            "语音播报已开启（可在「档案与设置」里选音色或录家长语音）" if checked
+            else "语音播报已关闭，屏幕提示照常显示")
+
+    def on_plan_clicked(self, item):
+        """单击推荐项：明确告诉家长已选中，避免"点了没反应"。"""
+        row = self.plan_list.row(item)
+        if row < 0 or row >= len(self._plan):
+            return
+        p = self._plan[row]
+        self.status_label.setText(
+            f"已选择「{p.get('name')}」，双击这一项可单独训练，或点「开始训练」练全部")
+
+    def start_one(self, item):
+        """双击推荐项：只练这一个动作（按推荐轮次）。"""
+        row = self.plan_list.row(item)
+        if row < 0 or row >= len(self._plan):
+            return
+        p = self._plan[row]
+        try:
+            resp = http_post("/api/training/start_plan", {
+                "task_ids": [p["task_id"]], "reps": [p.get("reps", 1)],
+                "voice_enabled": self.voice_enabled,
+            })
+        except Exception as e:
+            QMessageBox.critical(self, "启动失败", f"无法启动训练：{e}")
+            return
+        if not resp.get("ok"):
+            QMessageBox.warning(self, "启动失败", resp.get("msg", "未知错误"))
+            return
+        self._plan_start_time = time.time()
+        self.start_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        self.poll_timer.start()
+        self.status_label.setText(f"已开始：{p.get('name')}")
+
     # ---------- 开始 / 结束 ----------
     def start_plan(self):
         if not self._plan:
@@ -359,7 +410,8 @@ class MainWindow(QMainWindow):
             pass
         try:
             resp = http_post("/api/training/start_plan",
-                             {"task_ids": task_ids, "reps": reps})
+                             {"task_ids": task_ids, "reps": reps,
+                              "voice_enabled": self.voice_enabled})
         except Exception as e:
             # 首次开摄像头+加载模型可能较慢；超时后确认后端实际状态
             try:
@@ -377,7 +429,8 @@ class MainWindow(QMainWindow):
                 try:
                     http_post("/api/training/stop", {}, timeout=15)
                     resp = http_post("/api/training/start_plan",
-                                     {"task_ids": task_ids})
+                                     {"task_ids": task_ids, "reps": reps,
+                                      "voice_enabled": self.voice_enabled})
                 except Exception:
                     pass
         if not resp.get("ok"):
@@ -424,7 +477,8 @@ class MainWindow(QMainWindow):
             done_rounds = len(st.get("plan_results") or [])
             self.progress_label.setText(f"任务进度：{done_rounds}/{total} 轮　第 {idx} 个动作")
             name = self._plan[idx - 1]["name"] if 0 < idx <= len(self._plan) else ""
-            hint = "√ 做对了，保持住！" if st.get("detected_now") else "请跟着语音做动作"
+            hint = "√ 做对了，保持住！" if st.get("detected_now") else (
+                "请跟着语音做动作" if self.voice_enabled else "请看着屏幕提示做动作")
             self.status_label.setText(f"第 {idx}/{total} 个动作：{name}　{hint}")
 
     def _update_plan_list(self, st):

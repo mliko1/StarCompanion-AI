@@ -16,6 +16,7 @@ class StartRequest(BaseModel):
     scene_id: int | None = None
     prompt_level: int = 0
     hold_sec: float = 2.0
+    voice_enabled: bool | None = None   # None=按提示等级自动决定
 
 
 class StartPlanRequest(BaseModel):
@@ -25,32 +26,18 @@ class StartPlanRequest(BaseModel):
     prompt_level: int = 0
     hold_sec: float = 2.0
     reps: list[int] | None = None   # 每个动作训练轮次，与 task_ids 等长
+    voice_enabled: bool | None = None
 
 
 def start_plan_impl(req: StartPlanRequest):
-    """按推荐方案启动训练：逐个任务生成会话，训练引擎支持队列式连续执行。"""
-    from core.plan import build_plan
-    from services.training_service import training
+    """按推荐方案启动训练：训练引擎内部逐动作、逐轮连续执行。
 
-    if training.state == "running":
-        return {"ok": False, "msg": "已有训练在进行中，请先结束"}
-    tasks = [t for t in req.task_ids if t]
-    if not tasks:
-        plan = build_plan(req.child_id).get("plan") or []
-        tasks = [p["task_id"] for p in plan if p.get("task_id")]
-    if not tasks:
-        return {"ok": False, "msg": "今日暂无推荐任务，请先添加儿童档案与任务库"}
-
-    r = training.start(
-        tasks[0], child_id=req.child_id, scene_id=req.scene_id,
-        prompt_level=req.prompt_level, hold_sec=req.hold_sec)
-    if not r.get("ok"):
-        return r
-    # 剩余任务入队，当前任务完成后自动继续
-    training.queue = [(t, reps) for t, reps in zip(
-        tasks[1:], req.reps[1:] if len(req.reps) > 1 else [1] * len(tasks[1:]))]
-    return {"ok": True, "msg": f"已按今日推荐开始训练，共 {len(tasks)} 项",
-            "task_count": len(tasks)}
+    旧实现把剩余任务塞进 training.queue，但没有任何地方消费该队列，
+    导致推荐计划只跑第一个动作就结束；这里直接调用引擎的方案模式。
+    """
+    return training.start_plan(
+        req.task_ids, req.child_id, req.scene_id, req.prompt_level,
+        req.hold_sec, req.reps, req.voice_enabled)
 
 
 @router.post("/start-plan")
@@ -63,15 +50,14 @@ def start_plan_kebab(req: StartPlanRequest, request: Request = None):
 def start(req: StartRequest, request: Request = None):
     ownership.ensure_child_owned(request, req.child_id)
     return training.start(req.task_id, req.child_id, req.scene_id,
-                          req.prompt_level, req.hold_sec)
+                          req.prompt_level, req.hold_sec, req.voice_enabled)
 
 
 @router.post("/start_plan")
 def start_plan(req: StartPlanRequest, request: Request = None):
-    """方案模式：依次连续训练多个动作（练完一个自动进入下一个）。"""
+    """兼容旧路径：方案模式，依次连续训练多个动作。"""
     ownership.ensure_child_owned(request, req.child_id)
-    return training.start_plan(req.task_ids, req.child_id, req.scene_id,
-                               req.prompt_level, req.hold_sec, req.reps)
+    return start_plan_impl(req)
 
 
 @router.post("/pause")

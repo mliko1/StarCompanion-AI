@@ -124,10 +124,24 @@ class TrainingService:
         self.effective = {}            # 有效个体化参数 {param_key: value}
 
     # ---------- 对外接口 ----------
+    @staticmethod
+    def _voice_on(voice_enabled, prompt_level):
+        """语音播报开关：未显式指定时，仅「语音提示」及以上等级自动播报。
+
+        提示等级描述的是孩子需要多少辅助，不是语音开关；家长可通过
+        voice_enabled 明确覆盖（例如 0 级也想要鼓励语音）。
+        """
+        if voice_enabled is None:
+            return (prompt_level or 0) >= 2
+        if isinstance(voice_enabled, str):
+            return voice_enabled.lower() in ("1", "true", "yes", "on")
+        return bool(voice_enabled)
+
     def start(self, task_id, child_id=None, scene_id=None, prompt_level=0,
-              hold_sec=DEFAULT_HOLD_SEC):
+              hold_sec=DEFAULT_HOLD_SEC, voice_enabled=None):
         if self.state == "running":
             return {"ok": False, "msg": "已有训练在进行中，请先结束"}
+        tts.set_enabled(self._voice_on(voice_enabled, prompt_level))
 
         self.plan_mode = False
 
@@ -195,17 +209,17 @@ class TrainingService:
         self.thread = threading.Thread(target=target, daemon=True)
         self.thread.start()
 
-        # 语音播报指令（异步，不阻塞）
+        # 语音播报指令（异步，不阻塞）；家长录音存在时优先播录音
         if task.type == "skill":
-            tts.speak("我们开始啦，先找到目标玩具哦")
+            tts.speak("我们开始啦，先找到目标玩具哦", key="start")
         else:
-            tts.speak(f"我们开始啦，来做{task.name}吧")
+            tts.speak(f"我们开始啦，来做{task.name}吧", key="start")
 
         return {"ok": True, "msg": self.message, "session_id": self.session_id,
                 "session_code": session_code}
 
     def start_plan(self, task_ids, child_id=None, scene_id=None, prompt_level=0,
-                   hold_sec=DEFAULT_HOLD_SEC, reps=None):
+                   hold_sec=DEFAULT_HOLD_SEC, reps=None, voice_enabled=None):
         """方案模式：依次连续训练多个动作，练完一个自动进入下一个。
 
         reps：每个动作要练的轮次（与 task_ids 等长；缺省每动作 1 轮）。
@@ -213,6 +227,7 @@ class TrainingService:
         """
         if self.state == "running":
             return {"ok": False, "msg": "已有训练在进行中，请先结束"}
+        tts.set_enabled(self._voice_on(voice_enabled, prompt_level))
 
         tasks = []
         for tid in task_ids:
@@ -263,7 +278,7 @@ class TrainingService:
         self.thread = threading.Thread(target=self._run_plan, daemon=True)
         self.thread.start()
 
-        tts.speak(f"今天有 {len(tasks)} 个小任务，共 {self.plan_total} 轮，我们开始吧")
+        tts.speak(f"今天有 {len(tasks)} 个小任务，共 {self.plan_total} 轮，我们开始吧", key="start")
         return {"ok": True, "msg": self.message,
                 "plan_total": self.plan_total, "plan_tasks": len(tasks)}
 
@@ -285,16 +300,16 @@ class TrainingService:
                 self._setup_single(task, self.plan_child_id, self.plan_scene_id,
                                    self.plan_prompt_level, self.plan_hold_sec)
                 if reps > 1:
-                    tts.speak(f"第 {i + 1} 个动作，{task.name}，第 {r + 1} 轮，共 {reps} 轮，准备好咯")
+                    tts.speak(f"第 {i + 1} 个动作，{task.name}，第 {r + 1} 轮，共 {reps} 轮，准备好咯", key="next")
                 else:
-                    tts.speak(f"第 {i + 1} 个，{task.name}，准备好咯")
+                    tts.speak(f"第 {i + 1} 个，{task.name}，准备好咯", key="next")
                 self.message = f"训练方案：第 {i+1}/{len(self.plan_tasks)} 个动作 · 第 {r+1}/{reps} 轮"
                 # 单个动作：练到完成（或中途被停止）
                 ok = self._run_action()
                 self.plan_results.append({"task_id": tid, "completed": ok,
                                           "round": r + 1})
                 if ok and r + 1 < reps:
-                    tts.speak("做得好，我们再来一次")
+                    tts.speak("做得好，我们再来一次", key="retry")
         self._finish_plan()
 
     def _finish_plan(self, completed=True):
@@ -303,7 +318,7 @@ class TrainingService:
         self.message = f"训练方案完成：{done_count}/{len(self.plan_results)} 轮完成（共 {len(self.plan_tasks)} 个动作）"
         events.add(make_event("plan_finished", self.message, time.time(),
                               details={"results": self.plan_results}))
-        tts.speak(f"今天的训练结束啦，完成了 {done_count} 个动作，真棒！")
+        tts.speak(f"今天的训练结束啦，完成了 {done_count} 个动作，真棒！", key="finish")
         self.plan_mode = False
         # 方案模式：每个动作是一个独立 session，已在 _finish 中各自生成报告
 
@@ -454,6 +469,7 @@ class TrainingService:
             "current_interaction": self.current_interaction,
             "completed_steps": self.completed_steps,
             "message": self.message,
+            "voice_enabled": tts.is_enabled(),
             "plan_mode": self.plan_mode,
             "plan_index": self.plan_index,
             "plan_total": self.plan_total,
@@ -645,9 +661,9 @@ class TrainingService:
             cn = STEP_NAMES_CN.get(step, step)
             nxt = STEP_NAMES_CN.get(_NEXT_STEP.get(step))
             if nxt:
-                tts.speak(f"做得好，{cn}完成啦，接下来{nxt}")
+                tts.speak(f"做得好，{cn}完成啦，接下来{nxt}", key="praise")
             else:
-                tts.speak(f"做得好，{cn}完成啦")
+                tts.speak(f"做得好，{cn}完成啦", key="praise")
         skill["prev_completed"] = cur
 
         unc = st.get("uncertain_events") or []
@@ -734,10 +750,10 @@ class TrainingService:
         self.message = "训练完成" if completed else (
             "识别结果不确定，请到确认页复核" if uncertain else "训练已结束")
         if completed:
-            tts.speak("太棒啦，任务完成咯！")
+            tts.speak("太棒啦，任务完成咯！", key="praise")
             self._device_feedback(True)
         elif uncertain:
-            tts.speak("这次没看清楚，请家长核对一下哦")
+            tts.speak("这次没看清楚，请家长核对一下哦", key="uncertain")
             self._device_feedback(False)
         else:
             self._device_feedback(False)
@@ -796,7 +812,7 @@ class TrainingService:
             details={"completed": completed, "steps": self.completed_steps}))
         self.message = "训练完成" if completed else "训练已结束"
         if completed:
-            tts.speak("太棒啦，任务完成咯！")
+            tts.speak("太棒啦，任务完成咯！", key="praise")
             self._device_feedback(True)
         else:
             self._device_feedback(False)

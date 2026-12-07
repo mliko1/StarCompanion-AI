@@ -14,7 +14,7 @@
         </div>
       </template>
       <div v-if="plan.length" class="plan-list">
-        <div v-for="(p, i) in plan" :key="p.task_id" class="plan-item" @click="taskId = p.task_id">
+        <div v-for="(p, i) in plan" :key="p.task_id" class="plan-item" @click="pickPlan(p)">
           <span class="plan-no" :class="{ picked: taskId === p.task_id }">{{ i + 1 }}</span>
           <div class="plan-info">
             <div class="plan-name">
@@ -25,6 +25,9 @@
             </div>
             <div class="plan-reason">{{ p.reason }}</div>
           </div>
+          <el-button size="small" type="primary" round class="plan-go"
+                     :disabled="state === 'running' || state === 'paused'"
+                     @click.stop="startOne(p)">开始这项</el-button>
         </div>
       </div>
       <div v-else class="muted">暂无训练记录，点击下方「开始训练」即可开始第一次训练</div>
@@ -48,10 +51,15 @@
             <el-option v-for="s in scenes" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="提示等级">
+        <el-form-item label="所需提示">
           <el-select v-model="promptLevel" style="width: 100%">
             <el-option v-for="(label, i) in promptLabels" :key="i" :label="label" :value="i" />
           </el-select>
+          <div class="field-hint">指孩子完成动作需要多少辅助，不代表是否播放语音。</div>
+        </el-form-item>
+        <el-form-item label="语音播报">
+          <el-switch v-model="voiceEnabled" active-text="开" inactive-text="关" />
+          <span class="field-hint">默认按「所需提示」自动决定（语音提示及以上才播），也可手动开关；音色与家长录音在「档案与设置」里调整。</span>
         </el-form-item>
         <el-form-item v-if="selectedTask && selectedTask.type === 'skill'" label="自定义物品候选">
           <div class="cont-tags">
@@ -127,7 +135,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -137,6 +145,9 @@ const plan = ref([])
 const taskId = ref('')
 const sceneId = ref('')
 const promptLevel = ref(0)
+const voiceEnabled = ref(false)
+// 语音开关与提示等级解耦：默认仅「语音提示」及以上等级播报，家长可手动覆盖
+watch(promptLevel, (v) => { voiceEnabled.value = (v >= 2) }, { immediate: true })
 const autoScreen = ref(true)
 const status = ref(null)
 const customModels = ref([])
@@ -232,6 +243,24 @@ function openScreen() {
   if (w) w.focus()
 }
 
+function pickPlan(p) {
+  taskId.value = p.task_id
+  ElMessage.success(`已选择「${p.name}」，可点「开始这项」单独训练，或点上方按推荐开始全部`)
+}
+
+async function startOne(p) {
+  taskId.value = p.task_id
+  try { await api.startCamera() } catch (e) { ElMessage.warning('摄像头启动失败，请检查设备连接') }
+  if (autoScreen.value) openScreen()
+  const r = await api.startTraining({
+    task_id: p.task_id, scene_id: sceneId.value || null,
+    prompt_level: promptLevel.value, hold_sec: 2.0,
+    voice_enabled: voiceEnabled.value,
+  })
+  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg || '已开始训练' })
+  refreshStatus()
+}
+
 async function startRecommended() {
   if (!plan.value.length) return
   // 先异步拉起摄像头（大屏打开即刻有画面），再弹大屏，最后启动训练
@@ -239,15 +268,20 @@ async function startRecommended() {
   if (autoScreen.value) openScreen()
   const task_ids = plan.value.map(p => p.task_id).filter(Boolean)
   const reps = plan.value.map(p => p.reps || 1)
-  const r = await api.startPlan({
-    child_id: status.value && status.value.child_id,
-    scene_id: sceneId.value || null,
-    prompt_level: promptLevel.value,
-    hold_sec: 2.0,
-    task_ids,
-    reps,
-  })
-  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg || '已按今日推荐开始训练' })
+  try {
+    const r = await api.startPlan({
+      child_id: status.value && status.value.child_id,
+      scene_id: sceneId.value || null,
+      prompt_level: promptLevel.value,
+      voice_enabled: voiceEnabled.value,
+      hold_sec: 2.0,
+      task_ids,
+      reps,
+    })
+    ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg || '已按今日推荐开始训练' })
+  } catch (e) {
+    ElMessage.error('启动推荐训练失败：' + (e.response?.data?.detail || '请检查后端与摄像头'))
+  }
   refreshStatus()
 }
 
@@ -255,11 +289,15 @@ async function start() {
   if (!taskId.value) { ElMessage.warning('请先选择训练任务'); return }
   try { await api.startCamera() } catch (e) { ElMessage.warning('摄像头启动失败，请检查设备连接') }
   if (autoScreen.value) openScreen()
-  const r = await api.startTraining({
-    task_id: taskId.value, scene_id: sceneId.value || null,
-    prompt_level: promptLevel.value, hold_sec: 2.0,
-  })
-  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
+  try {
+    const r = await api.startTraining({
+      task_id: taskId.value, scene_id: sceneId.value || null,
+      prompt_level: promptLevel.value, voice_enabled: voiceEnabled.value, hold_sec: 2.0,
+    })
+    ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
+  } catch (e) {
+    ElMessage.error('开始训练失败：' + (e.response?.data?.detail || '请检查后端与摄像头'))
+  }
   refreshStatus()
 }
 async function pause() {
@@ -300,6 +338,8 @@ setInterval(refreshStatus, 2000)
   border-color: rgba(11, 99, 206, 0.32);
 }
 .plan-info { flex: 1; }
+.plan-go { flex-shrink: 0; align-self: center; }
+.field-hint { color: #8a91a6; font-size: 12px; line-height: 1.5; margin-top: 4px; }
 .plan-name { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .plan-rate { color: #8a91a6; font-size: 12px; font-weight: 400; }
 .plan-reps { margin-left: 4px; }

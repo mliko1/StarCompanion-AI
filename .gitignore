@@ -11,6 +11,8 @@ data/xingban.db-shm
 data/xingban.db-wal
 data/backups/
 data/videos/
+data/voice/
+data/voice_settings.json
 data/xingban_demo.db
 data/xingban_demo.db-shm
 data/xingban_demo.db-wal

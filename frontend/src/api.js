@@ -74,4 +74,12 @@ export default {
   startCalibration: (payload) => http.post('/api/calibration/collect/start', payload),
   finishCalibration: () => http.post('/api/calibration/finish'),
   stopCalibration: () => http.post('/api/calibration/stop'),
+  // 个性化语音（音色 + 家长录音）
+  voiceSettings: () => http.get('/api/voice/settings'),
+  saveVoiceSettings: (payload) => http.post('/api/voice/settings', payload),
+  voiceVoices: () => http.get('/api/voice/voices'),
+  voiceRecordings: () => http.get('/api/voice/recordings'),
+  uploadVoiceRecording: (key, blob) =>
+    http.post(`/api/voice/recordings/${key}`, blob, { headers: { 'Content-Type': 'audio/wav' } }),
+  deleteVoiceRecording: (key) => http.delete(`/api/voice/recordings/${key}`),
 }

@@ -96,6 +96,57 @@
     </el-card>
 
     <el-card shadow="never" class="block">
+      <template #header>
+        <div class="card-head">
+          <span>个性化语音（音色 / 家长录音）</span>
+          <el-button size="small" type="primary" round :loading="voiceSaving" @click="saveVoice">保存音色</el-button>
+        </div>
+      </template>
+      <div class="voice-grid">
+        <div class="voice-field">
+          <span class="voice-label">AI 音色</span>
+          <el-select v-model="voiceForm.voice" filterable allow-create style="width: 280px">
+            <el-option v-for="v in voices" :key="v" :label="v" :value="v" />
+          </el-select>
+        </div>
+        <div class="voice-field">
+          <span class="voice-label">语速 {{ voiceForm.rate }}</span>
+          <el-slider v-model="voiceForm.rate" :min="-5" :max="5" style="width: 180px" />
+        </div>
+        <div class="voice-field">
+          <span class="voice-label">音量 {{ voiceForm.volume }}</span>
+          <el-slider v-model="voiceForm.volume" :min="0" :max="100" style="width: 180px" />
+        </div>
+      </div>
+      <el-table :data="voiceRows" size="small">
+        <el-table-column prop="label" label="提示场景" width="120" />
+        <el-table-column prop="sample" label="默认播报内容" />
+        <el-table-column label="家长录音" width="220">
+          <template #default="{ row }">
+            <audio v-if="recordings[row.key]" :src="recordings[row.key]" controls
+                   style="width: 180px; vertical-align: middle" />
+            <span v-else class="muted">未录制</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="190">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" :loading="recording === row.key"
+                       @click="recording === row.key ? stopRecord() : startRecord(row.key)">
+              {{ recording === row.key ? '停止并保存' : '录制' }}
+            </el-button>
+            <el-button size="small" link type="danger" :disabled="!recordings[row.key]"
+                       @click="removeRecord(row.key)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="voice-tip">
+        训练时优先播放家长录音，没有录音的场景使用上面选好的 AI 音色。
+        录音保存在本机 <code>data/voice/</code>，只有家长本人能听到，不会上传。
+        是否需要播报仍在「训练操作」页由「语音播报」开关决定。
+      </div>
+    </el-card>
+
+    <el-card shadow="never" class="block">
       <template #header>使用说明</template>
       <ul class="tips">
         <li>电脑运行后端后，手机/平板在同一 Wi-Fi 下，用浏览器打开「电脑局域网 IP:8000」访问。</li>
@@ -212,10 +263,134 @@ async function loadChildren() {
   children.value = c.data.children
 }
 
+// ---------- 个性化语音 ----------
+const voiceForm = ref({ voice: '', rate: -1, volume: 100 })
+const voiceSaving = ref(false)
+const voices = ref([])
+const recordings = ref({})
+const recording = ref('')
+const voiceRows = [
+  { key: 'start', label: '开始训练', sample: '我们开始啦，来做这个动作吧' },
+  { key: 'next', label: '下一轮动作', sample: '第几个动作，第几轮，准备好咯' },
+  { key: 'praise', label: '表扬鼓励', sample: '做得好，真棒！' },
+  { key: 'retry', label: '再来一次', sample: '做得好，我们再来一次' },
+  { key: 'uncertain', label: '需要复核', sample: '这次没看清楚，请家长核对一下哦' },
+  { key: 'finish', label: '训练结束', sample: '今天的训练结束啦，真棒！' },
+]
+
+async function loadVoice() {
+  try {
+    const [s, v, r] = await Promise.all([
+      api.voiceSettings(), api.voiceVoices(), api.voiceRecordings(),
+    ])
+    voiceForm.value = s.data
+    voices.value = v.data.voices
+    if (voiceForm.value.voice && !voices.value.includes(voiceForm.value.voice)) {
+      voices.value.unshift(voiceForm.value.voice)
+    }
+    recordings.value = r.data.recordings
+  } catch (e) { console.warn(e) }
+}
+
+async function saveVoice() {
+  voiceSaving.value = true
+  try {
+    voiceForm.value = (await api.saveVoiceSettings(voiceForm.value)).data
+    ElMessage.success('音色已保存，下次播报生效')
+  } catch (e) {
+    ElMessage.error('保存音色失败，请检查后端是否已启动')
+  } finally {
+    voiceSaving.value = false
+  }
+}
+
+// 直接采集 PCM 并封装 WAV，避免浏览器 MediaRecorder 编码格式不统一
+function encodeWav(chunks, sampleRate) {
+  const length = chunks.reduce((n, c) => n + c.length, 0)
+  const buffer = new ArrayBuffer(44 + length * 2)
+  const view = new DataView(buffer)
+  const write = (off, s) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i))
+  }
+  write(0, 'RIFF'); view.setUint32(4, 36 + length * 2, true); write(8, 'WAVE')
+  write(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true); view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  write(36, 'data'); view.setUint32(40, length * 2, true)
+  let off = 44
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      const s = Math.max(-1, Math.min(1, chunk[i]))
+      view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7FFF, true)
+      off += 2
+    }
+  }
+  return buffer
+}
+
+let recCtx = null
+let recProc = null
+let recStream = null
+let recChunks = []
+let recKey = ''
+let recRate = 16000
+
+async function startRecord(key) {
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    recCtx = new (window.AudioContext || window.webkitAudioContext)()
+    recRate = recCtx.sampleRate
+    const src = recCtx.createMediaStreamSource(recStream)
+    recChunks = []
+    recProc = recCtx.createScriptProcessor(4096, 1, 1)
+    recProc.onaudioprocess = (e) => {
+      recChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))
+    }
+    src.connect(recProc)
+    recProc.connect(recCtx.destination)
+    recKey = key
+    recording.value = key
+  } catch (e) {
+    ElMessage.warning('无法使用麦克风：' + (e.message || e))
+  }
+}
+
+async function stopRecord() {
+  if (!recCtx) return
+  const key = recKey
+  const ctx = recCtx
+  const rate = recRate
+  try { recProc.disconnect() } catch (e) { console.warn(e) }
+  recStream.getTracks().forEach((t) => t.stop())
+  try { await ctx.close() } catch (e) { console.warn(e) }
+  recCtx = null; recProc = null; recStream = null; recording.value = ''
+  const samples = recChunks.reduce((n, c) => n + c.length, 0)
+  if (samples < rate * 0.4) { ElMessage.warning('录音太短，请按住多说几个字'); return }
+  try {
+    await api.uploadVoiceRecording(key, new Blob([encodeWav(recChunks, rate)], { type: 'audio/wav' }))
+    ElMessage.success('家长语音已保存，训练时会优先播放')
+    await loadVoice()
+  } catch (e) {
+    ElMessage.error('保存录音失败：' + (e.response?.data?.detail || '请检查后端'))
+  }
+}
+
+async function removeRecord(key) {
+  try {
+    await api.deleteVoiceRecording(key)
+    await loadVoice()
+    ElMessage.success('已删除该录音')
+  } catch (e) {
+    ElMessage.error('删除失败')
+  }
+}
+
 onMounted(async () => {
   const [c, t] = await Promise.all([api.children(), api.tasks()])
   children.value = c.data.children
   tasks.value = t.data.tasks
+  await loadVoice()
 })
 </script>
 
@@ -223,6 +398,13 @@ onMounted(async () => {
 .account { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .account-actions { display: flex; gap: 8px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; }
+.voice-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; margin-bottom: 12px; }
+.voice-field { display: flex; flex-direction: column; gap: 4px; }
+.voice-label { color: #6b7391; font-size: 13px; }
+.voice-tip { color: #8a91a6; font-size: 12px; line-height: 1.8; margin-top: 10px; }
+.voice-tip code {
+  background: #eef1f8; padding: 2px 6px; border-radius: 5px; font-size: 12px;
+}
 .tips { padding-left: 20px; line-height: 2.1; color: #5b6480; }
 .tips code {
   background: #eef1f8; padding: 2px 8px; border-radius: 6px;

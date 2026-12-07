@@ -129,8 +129,8 @@ class CameraService:
                     delegate=BaseOptions.Delegate.CPU,
                 ),
                 running_mode=vision.RunningMode.LIVE_STREAM,
-                min_pose_detection_confidence=0.6,
-                min_tracking_confidence=0.7,
+                min_pose_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
                 result_callback=self._on_result,
             )
             self.landmarker = vision.PoseLandmarker.create_from_options(options)
@@ -191,8 +191,11 @@ class CameraService:
                     self._writer.write(self.raw_frame)
                     self._record_frames += 1
 
-            # 用原始帧做识别，保证左右手不颠倒；pose 与 hand 用同一帧号对齐
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
+            # 用原始帧做识别，保证左右手不颠倒；pose 与 hand 用同一帧号对齐。
+            # cv2 读出来是 BGR，MediaPipe 的 SRGB 要求 RGB：必须转换，否则
+            # 通道错位会让姿态/手部关键点置信度大幅下降（识别忽高忽低）。
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             if self.landmarker is not None:
                 try:
                     self.landmarker.detect_async(mp_image, ts_ms)
