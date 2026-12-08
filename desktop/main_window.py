@@ -8,7 +8,9 @@
 - 结束弹出本次完成情况（完成动作数、用时、累计 PDI、独立完成率）；
 - 儿童化大按钮界面，训练全程有语音播报（后端 TTS）。
 
-依赖：PySide6。后端需先启动（python -m server.run）。
+所有 HTTP 请求都在 QThread 工作线程里执行，GUI 线程只处理信号与界面更新。
+
+依赖：PySide6>=6.6,<7。后端需先启动（python -m server.run）。
 运行：python desktop/main_window.py
 """
 
@@ -20,52 +22,67 @@ import time
 import urllib.error
 import urllib.request
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QCoreApplication, QStandardPaths, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 BACKEND = "http://127.0.0.1:8000"
-TOKEN_FILE = os.path.join(os.environ.get("APPDATA", "."), "星伴AI", "desktop_token.txt")
+DESKTOP_CLIENT_HEADER = {"X-Desktop-Client": "1"}
 KIND_CN = {"strengthen": "需加强", "consolidate": "巩固",
            "new": "新动作", "review": "复习"}
 SENSITIVITY_KEYS = {"宽松": "relaxed", "标准": "standard", "严格": "strict"}
+_TOKEN_LOCK = threading.RLock()
+
+
+def _token_path():
+    """优先使用 Qt 的应用数据目录，仍保留 APPDATA 作为兼容回退。"""
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+    if not base:
+        base = os.path.join(os.environ.get("APPDATA", "."), "星伴AI")
+    return os.path.join(base, "desktop_token.txt")
 
 
 def _clear_token():
-    try:
-        os.remove(TOKEN_FILE)
-    except OSError:
-        pass
+    with _TOKEN_LOCK:
+        try:
+            os.remove(_token_path())
+        except OSError:
+            pass
 
 
 def _load_token():
     """本机桌面端令牌：后端重启后自动重新获取，儿童无需登录。"""
-    try:
-        with open(TOKEN_FILE, encoding="utf-8") as f:
-            token = f.read().strip()
-            if token:
-                return token
-    except OSError:
-        pass
-    try:
-        req = urllib.request.Request(
-            BACKEND + "/api/auth/desktop-token", data=b"{}",
-            headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=3) as r:
-            token = json.loads(r.read().decode("utf-8"))["token"]
-        os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)
-        with open(TOKEN_FILE, "w", encoding="utf-8") as f:
-            f.write(token)
-        return token
-    except Exception:
-        return None
+    path = _token_path()
+    with _TOKEN_LOCK:
+        try:
+            with open(path, encoding="utf-8") as f:
+                token = f.read().strip()
+                if token:
+                    return token
+        except OSError:
+            pass
+        try:
+            req = urllib.request.Request(
+                BACKEND + "/api/auth/desktop-token", data=b"{}",
+                headers=dict(DESKTOP_CLIENT_HEADER, **{"Content-Type": "application/json"}),
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                token = json.loads(r.read().decode("utf-8"))["token"]
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(token)
+            return token
+        except Exception:
+            return None
 
 
 def _auth_headers(extra=None):
     headers = dict(extra or {})
+    headers.update(DESKTOP_CLIENT_HEADER)
     token = _load_token()
     if token:
         headers["Cookie"] = "xb_token=" + token
@@ -79,15 +96,22 @@ def _open(request, timeout):
         if e.code == 401:
             _clear_token()
             request.add_header("Cookie", "xb_token=" + (_load_token() or ""))
+            request.add_header("X-Desktop-Client", "1")
             return urllib.request.urlopen(request, timeout=timeout)
         raise
 
 
-def http_get(path):
-    req = urllib.request.Request(
-        BACKEND + path, headers=_auth_headers())
-    with _open(req, 2) as r:
+def http_get(path, timeout=2):
+    req = urllib.request.Request(BACKEND + path, headers=_auth_headers())
+    with _open(req, timeout) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def http_get_bytes(path, timeout=2):
+    """摄像头快照返回二进制图片，不能走 JSON 解析。"""
+    req = urllib.request.Request(BACKEND + path, headers=_auth_headers())
+    with _open(req, timeout) as r:
+        return r.read()
 
 
 def http_post(path, payload, timeout=30):
@@ -99,14 +123,30 @@ def http_post(path, payload, timeout=30):
         return json.loads(r.read().decode("utf-8"))
 
 
+class HttpWorker(QThread):
+    """把一次阻塞式 HTTP 调用搬到工作线程，结果/错误通过信号回传。"""
+
+    result = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, func, *args, parent=None, **kwargs):
+        super().__init__(parent)
+        self._func = func
+        self._args = args
+        self._kwargs = kwargs
+
+    def run(self):
+        try:
+            self.result.emit(self._func(*self._args, **self._kwargs))
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
 class MainWindow(QMainWindow):
-    # 子线程里只能发信号，不能直接操作 QWidget/QTimer
-    _start_done = Signal(object, object, object, object)
     _camera_msg = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self._start_done.connect(self._finish_start)
         self._camera_msg.connect(self._set_camera_msg)
         self.setWindowTitle("星伴AI · 训练")
         self.resize(640, 860)
@@ -116,6 +156,11 @@ class MainWindow(QMainWindow):
         self._plan_start_time = None
         self.voice_enabled = False   # 语音播报默认关，家长可在界面勾选
         self._starting = False       # 启动请求进行中，避免重复点击
+        self._stopping = False
+        self._video_busy = False
+        self._poll_busy = False
+        self._result_shown = False
+        self._workers = []
 
         self._apply_theme()
 
@@ -134,7 +179,7 @@ class MainWindow(QMainWindow):
         logo = QLabel("星")
         logo.setObjectName("logo")
         logo.setFixedSize(48, 48)
-        logo.setAlignment(Qt.AlignCenter)
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title = QLabel("星伴AI · 儿童训练")
@@ -165,7 +210,7 @@ class MainWindow(QMainWindow):
 
         self.video_label = QLabel("摄像头启动中…")
         self.video_label.setObjectName("video")
-        self.video_label.setAlignment(Qt.AlignCenter)
+        self.video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.video_label.setFixedHeight(300)
         self.video_timer = QTimer(self)
         self.video_timer.setInterval(250)
@@ -201,7 +246,7 @@ class MainWindow(QMainWindow):
         # ---------- 状态 ----------
         self.status_label = QLabel("正在加载训练计划…")
         self.status_label.setObjectName("status")
-        self.status_label.setAlignment(Qt.AlignCenter)
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setWordWrap(True)
 
         # ---------- 按钮 ----------
@@ -246,26 +291,36 @@ class MainWindow(QMainWindow):
         self.load_plan()
         self._sync_backend_state()
         # 打开大屏/儿童端即自动启用摄像头，不必先在训练端点「开始训练」
-        threading.Thread(target=self._auto_start_camera, daemon=True).start()
+        self._run_http(
+            http_post, "/api/camera/start", {}, timeout=20,
+            on_ok=self._camera_start_done, on_err=self._camera_start_failed)
+
+    # ---------- 线程调度 ----------
+    def _run_http(self, func, *args, on_ok=None, on_err=None, **kwargs):
+        worker = HttpWorker(func, *args, parent=self, **kwargs)
+
+        def cleanup():
+            if worker in self._workers:
+                self._workers.remove(worker)
+            worker.deleteLater()
+
+        worker.finished.connect(cleanup)
+        worker.result.connect(on_ok or (lambda _result: None))
+        worker.failed.connect(on_err or (lambda _error: None))
+        self._workers.append(worker)
+        worker.start()
+        return worker
 
     def _set_camera_msg(self, text):
         self.status_label.setText(text)
 
-    def _auto_start_camera(self):
-        try:
-            r = http_post("/api/camera/start", {}, timeout=20)
-            if r and r.get("ok") is False:
-                self._camera_msg.emit(
-                    f"摄像头启动失败：{r.get('msg', '请检查设备连接')}")
-        except Exception:
-            self._camera_msg.emit("摄像头启动失败，请确认后端已启动并检查设备连接")
+    def _camera_start_done(self, resp):
+        if resp and resp.get("ok") is False:
+            self._camera_msg.emit(
+                f"摄像头启动失败：{resp.get('msg', '请检查设备连接')}")
 
-    def after(self, ms, fn):
-        """模拟 Tk after，用 Qt 定时器把子线程更新切回主线程。"""
-        timer = QTimer(self)
-        timer.setSingleShot(True)
-        timer.timeout.connect(fn)
-        timer.start(ms)
+    def _camera_start_failed(self, _error):
+        self._camera_msg.emit("摄像头启动失败，请确认后端已启动并检查设备连接")
 
     # ---------- 主题 ----------
     def _apply_theme(self):
@@ -341,13 +396,12 @@ class MainWindow(QMainWindow):
 
     # ---------- 推荐方案 ----------
     def load_plan(self):
-        try:
-            data = http_get("/api/plan")
-        except Exception:
-            self.plan_list.clear()
-            self.plan_list.addItem("连不上后端，请先在电脑端点「星伴AI」启动器打开训练系统")
-            self.status_label.setText("后端未启动")
-            return
+        self.status_label.setText("正在加载训练计划…")
+        self._run_http(
+            http_get, "/api/plan",
+            on_ok=self._apply_plan, on_err=self._plan_failed)
+
+    def _apply_plan(self, data):
         self._plan = data.get("plan") or []
         self.plan_list.clear()
         for i, p in enumerate(self._plan):
@@ -361,19 +415,31 @@ class MainWindow(QMainWindow):
             self.plan_list.addItem("暂无训练计划，先开始一次训练吧")
             self.status_label.setText("暂无训练计划")
 
+    def _plan_failed(self, _error):
+        self.plan_list.clear()
+        self.plan_list.addItem("连不上后端，请先在电脑端点「星伴AI」启动器打开训练系统")
+        self.status_label.setText("后端未启动")
+
     def _sync_backend_state(self):
-        """打开时同步后端训练状态：上次训练若未正常结束，自动接管显示。"""
-        try:
-            st = http_get("/api/training/status")
-        except Exception:
-            return
-        if st.get("state") == "running":
+        """打开时同步后端训练状态，以 /api/training/status 为准。"""
+        self._run_http(
+            http_get, "/api/training/status",
+            on_ok=self._apply_initial_status, on_err=lambda _error: None)
+
+    def _apply_initial_status(self, st):
+        state = st.get("state")
+        if state == "running":
             self._last_status = st
+            self._result_shown = False
             self.start_btn.setEnabled(False)
             self.stop_btn.setEnabled(True)
             self.poll_timer.start()
-            self.status_label.setText(
-                "检测到上次训练未结束，点「结束」即可终止")
+            self.status_label.setText("检测到上次训练未结束，点「结束」即可终止")
+        elif state in ("done", "aborted"):
+            # 启动时只接管显示，不再补弹上次结果
+            self._last_status = st
+            self._result_shown = True
+            self._update_plan_list(st)
 
     # ---------- 推荐项交互 ----------
     def _on_voice_toggled(self, checked):
@@ -402,22 +468,33 @@ class MainWindow(QMainWindow):
     # ---------- 开始 / 结束 ----------
     def _begin_start(self, task_ids, reps, label=None):
         """先给可见反馈，再把耗时的摄像头/模型加载放到后台线程。"""
-        if getattr(self, "_starting", False):
+        if self._starting or self._stopping:
             return
         self._starting = True
+        self._result_shown = False
         self.start_btn.setEnabled(False)
         self.start_btn.setText("启动中…")
         self.status_label.setText("正在启动训练，准备摄像头与识别模型，请稍候…")
         sensitivity = SENSITIVITY_KEYS.get(
             self.sensitivity_combo.currentText(), "standard")
-        threading.Thread(
-            target=self._start_worker,
-            args=(task_ids, reps, label, sensitivity), daemon=True).start()
+        self._run_http(
+            self._start_request, task_ids, reps, label, sensitivity,
+            on_ok=self._finish_start)
 
-    def _start_worker(self, task_ids, reps, label, sensitivity):
-        payload = {"task_ids": task_ids, "reps": reps,
-                   "voice_enabled": self.voice_enabled,
-                   "sensitivity": sensitivity}
+    def _start_request(self, task_ids, reps, label, sensitivity):
+        """工作线程：先以训练状态为准，再启动摄像头与训练计划。"""
+        try:
+            st = http_get("/api/training/status", timeout=2)
+        except Exception as e:
+            return None, str(e), None, label
+        if st.get("state") in ("running", "paused"):
+            return None, "已有训练正在进行，请先点「结束」手动结束当前训练", None, label
+
+        payload = {
+            "task_ids": task_ids, "reps": reps,
+            "voice_enabled": self.voice_enabled,
+            "sensitivity": sensitivity,
+        }
         camera_error = None
         try:
             http_post("/api/camera/start", {}, timeout=20)
@@ -437,25 +514,24 @@ class MainWindow(QMainWindow):
                 resp = {"ok": True, "msg": st.get("message") or "训练中"}
             else:
                 error = str(e)
+        # 后端若仍返回「已有训练」，只提示家长手动结束，不再静默 stop/start
         if resp is not None and not resp.get("ok") and "已有训练" in (resp.get("msg") or ""):
-            # 后端残留上次未结束的训练：清掉后重试一次
-            try:
-                http_post("/api/training/stop", {}, timeout=15)
-                resp = http_post("/api/training/start_plan", payload, timeout=60)
-            except Exception as e:
-                error = str(e)
-        self._start_done.emit(resp, error, camera_error, label)
+            error = "已有训练正在进行，请先点「结束」手动结束当前训练"
+            resp = None
+        return resp, error, camera_error, label
 
-    def _finish_start(self, resp, error, camera_error, label):
+    def _finish_start(self, payload):
+        resp, error, camera_error, label = payload
         self._starting = False
         self.start_btn.setText("开始训练")
         self.start_btn.setEnabled(True)
         if not resp or not resp.get("ok"):
-            detail = (resp or {}).get("msg") or error or "未知错误"
+            detail = error or (resp or {}).get("msg") or "未知错误"
             if camera_error:
                 detail += f"（摄像头：{camera_error}）"
             self.status_label.setText("启动失败：" + detail)
             QMessageBox.warning(self, "启动失败", detail)
+            self._request_status()
             return
         self._plan_start_time = time.time()
         self.start_btn.setEnabled(False)
@@ -473,34 +549,76 @@ class MainWindow(QMainWindow):
         self._begin_start(task_ids, reps)
 
     def stop_training(self):
+        if self._stopping:
+            return
+        self._stopping = True
+        self.stop_btn.setText("停止中…")
+        self.stop_btn.setEnabled(False)
+        self.start_btn.setEnabled(False)
+        self.status_label.setText("正在结束训练，请稍候…")
+        self._run_http(
+            http_post, "/api/training/stop", {}, timeout=15,
+            on_ok=self._stop_done, on_err=self._stop_failed)
+
+    def _stop_done(self, resp):
+        self._stopping = False
+        self.stop_btn.setText("结束")
         self.poll_timer.stop()
-        try:
-            resp = http_post("/api/training/stop", {})
-            self.status_label.setText(resp.get("msg", "训练已结束，报告已生成"))
-        except Exception:
-            self.status_label.setText("结束训练失败，请检查后端连接")
-            QMessageBox.warning(self, "提示", "结束训练请求失败，请检查后端是否已启动")
+        msg = resp.get("msg") if isinstance(resp, dict) else None
+        self.status_label.setText(msg or "训练已结束，报告已生成")
+        self._set_idle_buttons()
+        self._show_result()
+
+    def _stop_failed(self, error):
+        self._stopping = False
+        self.stop_btn.setText("结束")
+        # 失败时不能复位成「已结束」，也不能弹结果；重新拉状态决定按钮状态
+        self.status_label.setText(f"结束训练失败：{error}，正在重新检查状态…")
+        self.stop_btn.setEnabled(True)
+        self.start_btn.setEnabled(False)
+        self._request_status()
+
+    def _set_idle_buttons(self):
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
-        self._show_result()
+        self.stop_btn.setText("结束")
 
     # ---------- 轮询 ----------
     def poll_status(self):
-        try:
-            st = http_get("/api/training/status")
-        except Exception:
-            self.status_label.setText("连接中断，请检查后端是否仍在运行")
+        self._request_status()
+
+    def _request_status(self):
+        if self._poll_busy:
             return
+        self._poll_busy = True
+        self._run_http(
+            http_get, "/api/training/status",
+            on_ok=self._apply_status, on_err=self._status_failed)
+
+    def _status_failed(self, _error):
+        self._poll_busy = False
+        self.status_label.setText("连接中断，请检查后端是否仍在运行")
+
+    def _apply_status(self, st):
+        self._poll_busy = False
         self._last_status = st
         self._update_plan_list(st)
-        # AI 监控：动作名称 / 当前识别 / 状态 / 骨架画面（画面由 _update_video 刷新）
         cur_action = st.get("current_action") or "—"
         detected = "已命中 ✓" if st.get("detected_now") else "识别中…"
-        state_cn = {"idle": "待机", "running": "训练中", "paused": "已暂停",
-                    "done": "已完成", "aborted": "已结束",
-                    "uncertain": "待确认"}.get(st.get("state"), st.get("state") or "—")
+        state_cn = {
+            "idle": "待机", "running": "训练中", "paused": "已暂停",
+            "done": "已完成", "aborted": "已结束", "uncertain": "待确认",
+        }.get(st.get("state"), st.get("state") or "—")
         self.monitor_label.setText(
             f"目标：{st.get('task_name') or '—'}　当前识别：{cur_action}　{detected}　状态：{state_cn}")
+
+        # 终态：停轮询、复位按钮、只弹一次结果
+        if st.get("state") in ("done", "aborted"):
+            self.poll_timer.stop()
+            self._set_idle_buttons()
+            self._show_result()
+            return
+
         if st.get("plan_mode"):
             idx = st.get("plan_index", 0) + 1
             total = st.get("plan_total", len(self._plan))
@@ -520,23 +638,25 @@ class MainWindow(QMainWindow):
             if i < len(results):
                 done = results[i].get("completed")
                 item.setText(f"[{'√' if done else '×'}] {i + 1}. {name}")
-                item.setForeground(Qt.darkGreen if done else Qt.red)
+                item.setForeground(QColor(Qt.GlobalColor.darkGreen if done else Qt.GlobalColor.red))
             elif i == idx:
                 item.setText(f"[>] {i + 1}. {name}")
-                item.setForeground(Qt.blue)
+                item.setForeground(QColor(Qt.GlobalColor.blue))
             else:
                 item.setText(f"[ ] {i + 1}. {name}")
-                item.setForeground(Qt.gray)
+                item.setForeground(QColor(Qt.GlobalColor.gray))
 
     # ---------- 摄像头画面 ----------
     def _update_video(self):
-        try:
-            req = urllib.request.Request(
-                BACKEND + "/api/camera/snapshot_pose", headers=_auth_headers())
-            with _open(req, 1) as r:
-                data = r.read()
-        except Exception:
+        if self._video_busy:
             return
+        self._video_busy = True
+        self._run_http(
+            http_get_bytes, "/api/camera/snapshot_pose", timeout=1,
+            on_ok=self._set_video_frame, on_err=self._video_failed)
+
+    def _set_video_frame(self, data):
+        self._video_busy = False
         pix = QPixmap()
         if not pix.loadFromData(data):
             return
@@ -544,10 +664,17 @@ class MainWindow(QMainWindow):
         # 保证 pixmap 尺寸恒定 ≤ 框体，不会形成"放大循环"
         w = max(self.video_label.width() - 12, 320)
         self.video_label.setPixmap(pix.scaled(
-            w, 288, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            w, 288, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation))
+
+    def _video_failed(self, _error):
+        self._video_busy = False
 
     # ---------- 结果弹窗 ----------
     def _show_result(self):
+        if self._result_shown:
+            return
+        self._result_shown = True
         st = self._last_status or {}
         results = st.get("plan_results") or []
         done = sum(1 for r in results if r.get("completed"))
@@ -557,25 +684,28 @@ class MainWindow(QMainWindow):
         if self._plan_start_time:
             sec = int(time.time() - self._plan_start_time)
             elapsed = f"\n用时：{sec // 60} 分 {sec % 60} 秒"
+        text = f"本次完成 {done}/{total} 个动作{elapsed}"
+        # 累计统计与专业报告也放到工作线程读取，避免卡住 GUI
+        self._run_http(
+            self._load_report_details, st, text,
+            on_ok=self._show_result_dialog,
+            on_err=lambda _error, base=text: self._show_result_dialog(base))
 
-        stats_txt = ""
+    def _load_report_details(self, st, text):
         try:
-            dash = http_get("/api/reports/dashboard")
+            dash = http_get("/api/reports/dashboard", timeout=2)
             pdi = dash.get("pdi")
             ind = dash.get("independent_rate")
             if pdi is not None and ind is not None:
-                stats_txt = (f"\n累计提示依赖指数 PDI：{pdi:.2f}"
-                             f"\n累计独立完成率：{ind * 100:.0f}%")
+                text += (f"\n累计提示依赖指数 PDI：{pdi:.2f}"
+                         f"\n累计独立完成率：{ind * 100:.0f}%")
         except Exception:
             pass
-
-        text = f"本次完成 {done}/{total} 个动作{elapsed}{stats_txt}"
-        # 与网页端统一：拉取同一份专业报告要点（P1-12）
         try:
             sid = (st.get("session_id") or
                    (st.get("plan_results") or [{}])[-1].get("session_id"))
             if sid:
-                rep = http_get(f"/api/reports/professional/{sid}")
+                rep = http_get(f"/api/reports/professional/{sid}", timeout=5)
                 highlights = rep.get("highlights") or []
                 if highlights:
                     text += "\n\n【本次报告要点】\n" + "\n".join(
@@ -587,11 +717,16 @@ class MainWindow(QMainWindow):
                         for p in plan[:3])
         except Exception:
             pass
+        return text
+
+    def _show_result_dialog(self, text):
         text += "\n\n（识别结果仅供参考，请家长确认；详细报告见网页端「报告」栏目）"
         QMessageBox.information(self, "训练结果", text)
 
 
 def main():
+    QCoreApplication.setOrganizationName("星伴AI")
+    QCoreApplication.setApplicationName("星伴AI")
     app = QApplication(sys.argv)
     win = MainWindow()
     win.show()

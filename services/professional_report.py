@@ -55,9 +55,13 @@ def _fmt(dt):
     return dt.strftime("%Y-%m-%d %H:%M") if dt else None
 
 
-def build_professional_report(session_id):
-    """生成一次训练的完整专业报告；session 不存在返回 None。"""
-    db = SessionLocal()
+def build_professional_report(session_id, db=None):
+    """生成一次训练的完整专业报告；session 不存在返回 None。
+
+    传 db 时复用调用方事务（人工确认后刷新快照用），不自行关闭。
+    """
+    own = db is None
+    db = db or SessionLocal()
     try:
         s = db.get(models.TrainingSession, session_id)
         if not s:
@@ -312,7 +316,8 @@ def build_professional_report(session_id):
             ),
         }
     finally:
-        db.close()
+        if own:
+            db.close()
 
 
 def generate_and_save(session_id):
@@ -341,6 +346,39 @@ def generate_and_save(session_id):
         db.close()
 
 
+def regenerate_saved(session_id, db=None):
+    """人工复核后刷新该 session 的报告快照（覆盖旧结论）。
+
+    传 db 时复用调用方事务：报告内容与复核结果同事务提交，避免快照与
+    会话状态不一致。
+    """
+    payload = build_professional_report(session_id, db=db)
+    if not payload:
+        return None
+    own = db is None
+    db = db or SessionLocal()
+    try:
+        row = (db.query(models.TrainingReport)
+               .filter_by(session_id=session_id).first())
+        if row is None:
+            row = models.TrainingReport(session_id=session_id)
+            db.add(row)
+        s = db.get(models.TrainingSession, session_id)
+        row.child_id = s.child_id if s else None
+        row.session_code = payload["meta"].get("session_code")
+        row.task_name = payload["meta"].get("task")
+        row.report_date = datetime.date.today().isoformat()
+        row.payload = payload
+        row.created_at = datetime.datetime.now()
+        db.flush()
+        if own:
+            db.commit()
+        return row.id
+    finally:
+        if own:
+            db.close()
+
+
 def get_saved(report_id):
     """读取已保存的报告快照。"""
     db = SessionLocal()
@@ -351,13 +389,20 @@ def get_saved(report_id):
         db.close()
 
 
-def list_saved(child_id=None, date_from=None, date_to=None, limit=100):
-    """历史报告列表（可按儿童、日期范围筛选），按生成时间倒序。"""
+def list_saved(child_id=None, date_from=None, date_to=None, limit=100,
+               allowed_child_ids=None):
+    """历史报告列表（可按儿童/可见集合、日期范围筛选），按生成时间倒序。
+
+    allowed_child_ids 为 None 时保持旧调用的全库口径；API 层必须传入
+    当前账号可见儿童集合，child_id=None 才不会看到其他账号的报告。
+    """
     db = SessionLocal()
     try:
         q = db.query(models.TrainingReport)
         if child_id is not None:
             q = q.filter(models.TrainingReport.child_id == child_id)
+        elif allowed_child_ids is not None:
+            q = q.filter(models.TrainingReport.child_id.in_(allowed_child_ids))
         if date_from:
             q = q.filter(models.TrainingReport.report_date >= date_from)
         if date_to:

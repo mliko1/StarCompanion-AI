@@ -13,7 +13,7 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="passwordDialog" title="修改密码" width="420px" :close-on-click-modal="false">
+    <el-dialog v-model="passwordDialog" title="修改密码" width="min(420px, 92vw)" :close-on-click-modal="false">
       <el-form label-width="90px">
         <el-form-item label="原密码" required>
           <el-input v-model="pwdForm.old" type="password" show-password autocomplete="current-password" placeholder="请输入当前密码" />
@@ -54,7 +54,7 @@
       <div v-if="!children.length" class="muted">暂无档案，点击右上角「新增儿童」添加</div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑儿童档案' : '新增儿童档案'" width="420px">
+    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑儿童档案' : '新增儿童档案'" width="min(420px, 92vw)">
       <el-form label-width="80px">
         <el-form-item label="昵称" required>
           <el-input v-model="form.nickname" placeholder="如 小明" />
@@ -159,7 +159,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
@@ -299,7 +299,9 @@ async function loadVoice() {
       voices.value.unshift(voiceForm.value.voice)
     }
     recordings.value = r.data.recordings
-  } catch (e) { console.warn(e) }
+  } catch {
+    ElMessage.warning('个性化语音设置加载失败，请稍后重试')
+  }
 }
 
 async function saveVoice() {
@@ -341,48 +343,82 @@ function encodeWav(chunks, sampleRate) {
 
 let recCtx = null
 let recProc = null
+let recSource = null
+let recMute = null
 let recStream = null
 let recChunks = []
 let recKey = ''
 let recRate = 16000
 
+async function releaseAudioResources() {
+  if (recProc) {
+    recProc.onaudioprocess = null
+    try { recProc.disconnect() } catch { /* 已断开 */ }
+  }
+  if (recSource) { try { recSource.disconnect() } catch { /* 已断开 */ } }
+  if (recMute) { try { recMute.disconnect() } catch { /* 已断开 */ } }
+  if (recStream) recStream.getTracks().forEach((t) => t.stop())
+  const ctx = recCtx
+  recCtx = null
+  recProc = null
+  recSource = null
+  recMute = null
+  recStream = null
+  recChunks = []
+  recording.value = ''
+  if (ctx && ctx.state !== 'closed') {
+    try { await ctx.close() } catch { /* 关闭失败不影响下一步 */ }
+  }
+}
+
 async function startRecord(key) {
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    ElMessage.warning(
+      '当前页面无法录音：请通过电脑本机 localhost 或 HTTPS 打开；局域网 HTTP 下浏览器不开放麦克风。')
+    return
+  }
   try {
     recStream = await navigator.mediaDevices.getUserMedia({ audio: true })
     recCtx = new (window.AudioContext || window.webkitAudioContext)()
+    if (recCtx.state === 'suspended') await recCtx.resume()
     recRate = recCtx.sampleRate
-    const src = recCtx.createMediaStreamSource(recStream)
     recChunks = []
+    recSource = recCtx.createMediaStreamSource(recStream)
     recProc = recCtx.createScriptProcessor(4096, 1, 1)
     recProc.onaudioprocess = (e) => {
       recChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))
     }
-    src.connect(recProc)
-    recProc.connect(recCtx.destination)
+    // 静音节点只用于让 ScriptProcessor 持续回调，避免麦克风回放造成啸叫
+    recMute = recCtx.createGain()
+    recMute.gain.value = 0
+    recSource.connect(recProc)
+    recProc.connect(recMute)
+    recMute.connect(recCtx.destination)
     recKey = key
     recording.value = key
   } catch (e) {
-    ElMessage.warning('无法使用麦克风：' + (e.message || e))
+    await releaseAudioResources()
+    const detail = typeof (e && e.message) === 'string' && e.message
+      ? e.message : '请检查浏览器麦克风权限'
+    ElMessage.warning('无法使用麦克风：' + detail)
   }
 }
 
 async function stopRecord() {
   if (!recCtx) return
   const key = recKey
-  const ctx = recCtx
   const rate = recRate
-  try { recProc.disconnect() } catch (e) { console.warn(e) }
-  recStream.getTracks().forEach((t) => t.stop())
-  try { await ctx.close() } catch (e) { console.warn(e) }
-  recCtx = null; recProc = null; recStream = null; recording.value = ''
-  const samples = recChunks.reduce((n, c) => n + c.length, 0)
+  const chunks = recChunks
+  await releaseAudioResources()
+  const samples = chunks.reduce((n, c) => n + c.length, 0)
   if (samples < rate * 0.4) { ElMessage.warning('录音太短，请按住多说几个字'); return }
   try {
-    await api.uploadVoiceRecording(key, new Blob([encodeWav(recChunks, rate)], { type: 'audio/wav' }))
+    await api.uploadVoiceRecording(key, new Blob([encodeWav(chunks, rate)], { type: 'audio/wav' }))
     ElMessage.success('家长语音已保存，训练时会优先播放')
     await loadVoice()
   } catch (e) {
-    ElMessage.error('保存录音失败：' + (e.response?.data?.detail || '请检查后端'))
+    const detail = e.response && e.response.data && e.response.data.detail
+    ElMessage.error('保存录音失败：' + (typeof detail === 'string' && detail ? detail : '请检查后端'))
   }
 }
 
@@ -406,6 +442,7 @@ onMounted(async () => {
   }
   await loadVoice()
 })
+onUnmounted(() => { releaseAudioResources() })
 </script>
 
 <style scoped>

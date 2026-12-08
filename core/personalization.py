@@ -235,6 +235,8 @@ def mirror_action(action_id):
     组合动作（如 raise_right_lift_left -> raise_left_lift_right）需双向翻转，
     故用占位符整体替换，避免 _right/_left 互相覆盖。
     """
+    if not isinstance(action_id, str):
+        return action_id
     if "_right" not in action_id and "_left" not in action_id:
         return action_id
     tmp = action_id.replace("_right", "__RIGHT__").replace("_left", "__LEFT__")
@@ -249,6 +251,8 @@ def adapt_action_for_hand(action_id, preferred_hand):
         'left'              : 若原动作是右手动作，镜像到左手（举右手→举左手）；
         'both'              : 保持原动作（不强制镜像，由上层结合双手变体决策）。
     """
+    if not isinstance(action_id, str) or not action_id:
+        return action_id  # 未配置动作 id（None/空）时不做适配，避免 AttributeError
     hand = (preferred_hand or "unknown").lower()
     if hand == "left" and action_id.endswith("_right"):
         return mirror_action(action_id)

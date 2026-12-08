@@ -20,7 +20,7 @@ results = []
 
 
 def call(opener, method, path, data=None, token=None):
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "X-Desktop-Client": "1"}
     if token:
         headers["Cookie"] = "xb_token=" + token
     req = urllib.request.Request(

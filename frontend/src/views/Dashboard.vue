@@ -97,7 +97,10 @@ async function openDesktop() {
 
 function openScreen() { router.push('/training-screen') }
 
+let loadInFlight = false
 async function load() {
+  if (loadInFlight) return
+  loadInFlight = true
   try {
     const [d, s, ss] = await Promise.all([api.dashboard(), api.status(), api.sessions(8)])
     stats.value = d.data
@@ -105,9 +108,10 @@ async function load() {
     sessions.value = ss.data.sessions
     suggestions.value = d.data.suggestions || []
     loadFailed.value = false
-  } catch (e) {
+  } catch {
     loadFailed.value = true
-    console.warn(e)
+  } finally {
+    loadInFlight = false
   }
 }
 let timer = null

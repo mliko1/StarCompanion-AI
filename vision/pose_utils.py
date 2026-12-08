@@ -277,22 +277,35 @@ def _pose_score(lms, prev=None):
 
 
 def select_primary_pose(poses, prev=None):
-    """多人场景锁定同一个目标：优先清晰、居中、位置连续的人体。"""
+    """多人场景锁定同一个目标：优先清晰、居中、位置连续的人体。
+
+    全候选都不可靠（可见点不足）时返回 None，调用方据此视为无人，
+    不再把垃圾姿态写入识别状态。
+    """
     if not poses:
         return None
-    return max(poses, key=lambda p: _pose_score(p, prev))
+    scored = [(_pose_score(p, prev), p) for p in poses]
+    valid = [(score, p) for score, p in scored if score >= 0.0]
+    if not valid:
+        return None
+    return max(valid, key=lambda item: item[0])[1]
+
+
+# 手部掌心到姿态手腕的最大归一化距离：超过则该手不属于当前锁定的人体
+MAX_HAND_WRIST_DIST = 0.25
 
 
 def associate_hands(hands, pose_lms, handedness=None):
     """把手部 21 点按最近手腕关联到姿态的 L/R，避免多人抢手或左右错配。
 
     hands 为手部关键点列表；pose_lms 为已选中的姿态。
+    每只手只允许被分配一次（一对一），过远的手直接丢弃；
     没有姿态时退回 MediaPipe handedness 标签（镜像约定：Right→L）。
     """
     if not hands:
         return {}
     if pose_lms is not None and len(pose_lms) > 16:
-        picked = {}
+        candidates = []
         for idx, lms in enumerate(hands):
             center = hand_center_21(lms)
             if center is None:
@@ -303,9 +316,19 @@ def associate_hands(hands, pose_lms, handedness=None):
                             center[1] - pose_lms[16].y)
             side = "L" if dl <= dr else "R"
             dist = min(dl, dr)
-            if side not in picked or dist < picked[side][0]:
-                picked[side] = (dist, lms)
-        return {side: item[1] for side, item in picked.items()}
+            if dist <= MAX_HAND_WRIST_DIST:
+                candidates.append((dist, idx, side, lms))
+        # 全局按距离排序，保证一只手不会同时占住左右两个槽位
+        picked = {}
+        used_idx = set()
+        for _dist, idx, side, lms in sorted(candidates, key=lambda c: c[0]):
+            if side in picked or idx in used_idx:
+                continue
+            picked[side] = lms
+            used_idx.add(idx)
+            if len(picked) == 2:
+                break
+        return picked
     out = {}
     for idx, lms in enumerate(hands):
         label = ""

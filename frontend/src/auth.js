@@ -3,8 +3,13 @@ import { http } from './api'
 
 const USER_KEY = 'xb_user'
 
+function textOr(value, fallback) {
+  return typeof value === 'string' && value.trim() ? value : fallback
+}
+
 function msg(e, fallback) {
-  return (e.response && e.response.data && e.response.data.detail) || fallback
+  const detail = e.response && e.response.data && e.response.data.detail
+  return textOr(detail, fallback)
 }
 
 export async function login(username, password) {
@@ -20,7 +25,7 @@ export async function login(username, password) {
 export async function register(username, password) {
   try {
     const { data } = await http.post('/api/auth/register', { username, password })
-    return { ok: true, msg: data.msg }
+    return { ok: true, msg: textOr(data.msg, '操作成功') }
   } catch (e) {
     return { ok: false, msg: msg(e, '注册失败，请稍后再试') }
   }
@@ -41,7 +46,7 @@ export async function changePassword(oldPassword, newPassword) {
       old_password: oldPassword, new_password: newPassword,
     })
     localStorage.removeItem(USER_KEY)
-    return { ok: true, msg: data.msg }
+    return { ok: true, msg: textOr(data.msg, '操作成功') }
   } catch (e) {
     return { ok: false, msg: msg(e, '修改失败，请稍后再试') }
   }

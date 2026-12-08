@@ -36,7 +36,6 @@
           </div>
         </template>
 
-        <p class="agreement">登录即代表同意《用户协议》与《隐私政策》</p>
       </div>
 
       <p class="warm">慢一点也没关系，我们陪着你。</p>
@@ -111,11 +110,13 @@ async function demoLogin() {
 
 <style scoped>
 .login {
-  position: fixed; inset: 0; overflow: auto;
-  background: #f3f7fc;
+  position: fixed; inset: 0;
+  height: 100vh; height: 100dvh;
+  overflow: auto; background: #f3f7fc;
 }
 .login-inner {
-  min-height: 100vh; display: flex; flex-direction: column;
+  min-height: 100vh; min-height: 100dvh;
+  display: flex; flex-direction: column;
   align-items: center; justify-content: center;
   padding: 32px 16px;
 }

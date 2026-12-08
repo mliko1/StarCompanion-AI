@@ -21,10 +21,10 @@
         </el-form-item>
         <el-form-item label="惯用手">
           <el-radio-group v-model="handForm.preferred_hand">
-            <el-radio-button label="left">左手</el-radio-button>
-            <el-radio-button label="right">右手</el-radio-button>
-            <el-radio-button label="both">双手</el-radio-button>
-            <el-radio-button label="unknown">不确定</el-radio-button>
+            <el-radio-button value="left">左手</el-radio-button>
+            <el-radio-button value="right">右手</el-radio-button>
+            <el-radio-button value="both">双手</el-radio-button>
+            <el-radio-button value="unknown">不确定</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <el-form-item>
@@ -66,7 +66,7 @@
       <div v-if="!records.length" class="muted">暂无待确认记录</div>
     </el-card>
 
-    <el-dialog v-model="videoVisible" title="训练片段回放" width="720px" :close-on-click-modal="false">
+    <el-dialog v-model="videoVisible" title="训练片段回放" width="min(720px, 92vw)" :close-on-click-modal="false">
       <video v-if="videoUrl" ref="videoPlayer" :src="videoUrl" controls autoplay style="width: 100%; background: #000; border-radius: 8px" />
       <p v-else class="muted">该记录没有可用的训练视频</p>
     </el-dialog>

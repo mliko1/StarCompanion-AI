@@ -21,7 +21,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.join(ROOT, "logs", "demo_run_log.csv")
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE_URL", "http://127.0.0.1:8000")
 TOKEN = None
 
 
@@ -31,7 +31,8 @@ def _ensure_token():
     if not TOKEN:
         r = urllib.request.Request(
             BASE + "/api/auth/desktop-token", data=b"{}",
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "X-Desktop-Client": "1"}, method="POST")
         with urllib.request.urlopen(r, timeout=5) as resp:
             TOKEN = json.loads(resp.read().decode("utf-8"))["token"]
     return TOKEN
@@ -71,8 +72,8 @@ def main():
             reps = tasks[0].get("reps", 1)
 
             row["step"] = "启动训练"
-            started = req("/api/training/start_plan", "POST",
-                          {"task_ids": [tid], "reps": [1], "prompt_level": 0},
+            started = req("/api/training/start-plan", "POST",
+                          {"task_ids": [tid], "reps": [reps], "prompt_level": 0},
                           timeout=30)
             if not started.get("ok"):
                 row["result"] = "启动失败：" + started.get("msg", "")
@@ -82,7 +83,7 @@ def main():
             time.sleep(2)
             row["step"] = "读取训练状态"
             st = req("/api/training/status")
-            row["result"] = f"state={st.get('state')} plan_total={st.get('plan_total')}"
+            row["result"] = f"pre_stop_state={st.get('state')} plan_total={st.get('plan_total')}"
 
             row["step"] = "结束训练"
             req("/api/training/stop", "POST", {}, timeout=20)
@@ -90,6 +91,9 @@ def main():
 
             row["step"] = "生成/读取报告"
             st2 = req("/api/training/status")
+            row["result"] += f" final_state={st2.get('state')}"
+            if st2.get("state") in ("running", "paused"):
+                row["exception"] = "停止后状态未收敛"
             sid = st2.get("session_id")
             if sid:
                 rep = req(f"/api/reports/professional/{sid}")

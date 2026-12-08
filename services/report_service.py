@@ -5,29 +5,52 @@
 加载进 Python 再逐行聚合；场景名用 LEFT JOIN 一次取出，避免 N+1。
 """
 
-from sqlalchemy import and_, case, func
+from sqlalchemy import case, func, select
 
 from core import decision as dec
 from core.plan import build_plan
-from database import models
+from database import crud, models
 from database.db import SessionLocal
 
 
-def dashboard_stats(child_id=None):
-    """首页仪表盘 + 报告页统计：SQL 聚合 + LEFT JOIN，可按儿童过滤。"""
+def _vision_uncertainty_subquery():
+    """按会话聚合视觉不确定记录，作为 training_session.uncertainty_count 的兜底。"""
+    return (
+        select(models.VisionRecord.session_id,
+               func.count(models.VisionRecord.id).label("unc_n"))
+        .where(models.VisionRecord.uncertainty.is_(True))
+        .group_by(models.VisionRecord.session_id)
+        .subquery()
+    )
+
+
+def dashboard_stats(child_id=None, allowed_child_ids=None):
+    """首页仪表盘 + 报告页统计：SQL 聚合 + LEFT JOIN，可按儿童/可见集合过滤。
+
+    allowed_child_ids 为 None 时保持旧调用（内部脚本）的全库口径；
+    API 层必须传入当前账号可见儿童集合，child_id=None 才不会看到他人数据。
+    """
     db = SessionLocal()
     try:
         S = models.TrainingSession
-        q = db.query(S)
+        unc_sub = _vision_uncertainty_subquery()
+        q = db.query(S).outerjoin(unc_sub, S.id == unc_sub.c.session_id)
         if child_id is not None:
             q = q.filter(S.child_id == child_id)
+        elif allowed_child_ids is not None:
+            q = q.filter(S.child_id.in_(allowed_child_ids))
+
+        # 已写入 uncertainty_count 的会话保留原值；旧数据用视觉记录兜底。
+        stored_unc = func.coalesce(S.uncertainty_count, 0)
+        vision_unc = func.coalesce(unc_sub.c.unc_n, 0)
+        unc_count = case((stored_unc >= vision_unc, stored_unc), else_=vision_unc)
 
         # 1) 总体：一次 GROUP BY 汇总，不再把整表读入 Python
         agg = q.with_entities(
             func.count(S.id).label("total"),
             func.sum(case((S.completed.is_(True), 1), else_=0)).label("completed"),
             func.sum(case((S.valid.is_(True), 1), else_=0)).label("n_valid"),
-            func.sum(case((S.valid.is_(True) & (S.uncertainty_count > 0), 1),
+            func.sum(case((S.valid.is_(True) & (unc_count > 0), 1),
                           else_=0)).label("unc"),
             func.sum(case((S.valid.is_(True) & S.completed.is_(True) &
                            (S.prompt_level == 0), 1), else_=0)).label("indep"),
@@ -59,6 +82,8 @@ def dashboard_stats(child_id=None):
             .group_by(models.SceneInfo.name))
         if child_id is not None:
             scene_rows = scene_rows.filter(S.child_id == child_id)
+        elif allowed_child_ids is not None:
+            scene_rows = scene_rows.filter(S.child_id.in_(allowed_child_ids))
         scene_map = {name: {"count": int(n), "done": int(d or 0)}
                      for name, n, d in scene_rows.all()}
 
@@ -101,22 +126,25 @@ def dashboard_stats(child_id=None):
         db.close()
 
 
-def list_sessions_detailed(limit=20):
+def list_sessions_detailed(limit=20, allowed_child_ids=None):
     """最近训练记录（带任务名/场景/儿童昵称）。"""
     db = SessionLocal()
     try:
-        rows = (db.query(models.TrainingSession, models.TrainingTask.name,
-                         models.SceneInfo.name, models.ChildInfo.nickname)
-                .outerjoin(models.TrainingTask,
-                           models.TrainingSession.task_id == models.TrainingTask.id)
-                .outerjoin(models.SceneInfo,
-                           models.TrainingSession.scene_id == models.SceneInfo.id)
-                .outerjoin(models.ChildInfo,
-                           models.TrainingSession.child_id == models.ChildInfo.id)
-                .order_by(models.TrainingSession.id.desc())
-                .limit(limit).all())
+        S = models.TrainingSession
+        unc_sub = _vision_uncertainty_subquery()
+        rows = (db.query(S, models.TrainingTask.name,
+                         models.SceneInfo.name, models.ChildInfo.nickname,
+                         func.coalesce(unc_sub.c.unc_n, 0))
+                .outerjoin(unc_sub, S.id == unc_sub.c.session_id)
+                .outerjoin(models.TrainingTask, S.task_id == models.TrainingTask.id)
+                .outerjoin(models.SceneInfo, S.scene_id == models.SceneInfo.id)
+                .outerjoin(models.ChildInfo, S.child_id == models.ChildInfo.id)
+                .order_by(S.id.desc()))
+        if allowed_child_ids is not None:
+            rows = rows.filter(S.child_id.in_(allowed_child_ids))
+        rows = rows.limit(limit).all()
         out = []
-        for s, task_name, scene_name, child_name in rows:
+        for s, task_name, scene_name, child_name, vision_unc in rows:
             out.append({
                 "id": s.id, "session_code": s.session_code,
                 "task_name": task_name, "scene": scene_name, "child": child_name,
@@ -125,7 +153,9 @@ def list_sessions_detailed(limit=20):
                 "child_id": s.child_id,
                 "video_url": (f"/api/reports/video/{s.id}" if s.video_path else None),
                 "elapsed_sec": s.elapsed_sec, "completed": s.completed,
-                "valid": s.valid, "uncertainty_count": s.uncertainty_count,
+                "valid": s.valid,
+                "uncertainty_count": max(int(s.uncertainty_count or 0),
+                                         int(vision_unc or 0)),
             })
         return out
     finally:
@@ -144,9 +174,7 @@ def list_vision_detailed(limit=100, pending_only=False):
                         models.VisionRecord.session_id == models.TrainingSession.id)
              .order_by(models.VisionRecord.id.desc()))
         if pending_only:
-            reviewed = db.query(models.ManualReview.vision_record_id).subquery()
-            q = q.filter(models.VisionRecord.uncertain.is_(True)).filter(
-                ~models.VisionRecord.id.in_(reviewed))
+            q = q.filter(crud.pending_vision_condition())
         rows = q.limit(limit).all()
         out = []
         for v, mv_name, video_path in rows:
@@ -225,12 +253,15 @@ def _interpret(total, completion_rate, pdi, indep_rate, unc_ratio):
     else:
         parts.append(f"总体完成率 {completion_rate*100:.0f}%，偏低，建议适当降低任务难度；")
 
-    if pdi <= 1.0:
+    # PDI 已归一到 0~1：阈值与专业报告保持一致（0.25/0.5/0.75）。
+    if pdi <= 0.25:
         parts.append("提示依赖指数（PDI）较低，孩子独立性较好；")
-    elif pdi <= 2.5:
-        parts.append("提示依赖指数（PDI）中等，仍需一定辅助；")
+    elif pdi <= 0.5:
+        parts.append("提示依赖指数（PDI）为轻度依赖，建议逐步撤除视觉/语言辅助；")
+    elif pdi <= 0.75:
+        parts.append("提示依赖指数（PDI）中等，提示依赖较明显，建议先稳定完成再减少辅助；")
     else:
-        parts.append("提示依赖指数（PDI）偏高，较依赖辅助，建议逐步减少提示；")
+        parts.append("提示依赖指数（PDI）偏高，较依赖家长协助，建议从降低难度入手；")
 
     parts.append(f"独立完成率 {indep_rate*100:.0f}%。")
     if unc_ratio > 0.3:

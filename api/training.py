@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """训练控制接口：开始 / 暂停 / 恢复 / 结束 / 状态。"""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from services import ownership
@@ -64,20 +64,28 @@ def start_plan(req: StartPlanRequest, request: Request = None):
 
 
 @router.post("/pause")
-def pause():
+def pause(request: Request = None):
+    ownership.ensure_session_owned(request, training.session_id)
     return training.pause()
 
 
 @router.post("/resume")
-def resume():
+def resume(request: Request = None):
+    ownership.ensure_session_owned(request, training.session_id)
     return training.resume()
 
 
 @router.post("/stop")
-def stop():
+def stop(request: Request = None):
+    ownership.ensure_session_owned(request, training.session_id)
     return training.stop()
 
 
 @router.get("/status")
-def status():
+def status(request: Request = None):
+    try:
+        ownership.ensure_session_owned(request, training.session_id)
+    except HTTPException:
+        # 训练引擎是单例：越权者只拿到状态机状态，不暴露儿童/识别细节。
+        return {"state": training.state}
     return training.status()

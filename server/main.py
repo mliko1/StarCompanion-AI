@@ -34,10 +34,18 @@ FRONTEND_DIST = os.path.join(ROOT, "frontend", "dist")
 
 app = FastAPI(title="星伴AI 训练管理后端", version="2.0.0")
 
-# 允许局域网内设备（手机/平板）访问
+# 允许本机与局域网内设备（手机/平板）访问；不能与 allow_credentials=True
+# 同时使用 allow_origins=["*"]（浏览器会拒绝该组合，且等于对任意站点开放）。
+# 桌面原生请求不带 Origin，CORSMiddleware 会直接放行，无需列入白名单。
+ALLOWED_ORIGIN_REGEX = (
+    r"^https?://(?:localhost|127\.0\.0\.1|\[::1\]"
+    r"|(?:10|192\.168)\.\d{1,3}\.\d{1,3}"
+    r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
+    r"|169\.254\.\d{1,3}\.\d{1,3})(?::\d{1,5})?/?$"
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -46,7 +54,7 @@ app.add_middleware(
 # 登录前可访问的接口；其余 /api/* 一律要求有效令牌
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
-    "/api/auth/desktop-token", "/api/status",
+    "/api/auth/desktop-token", "/api/health",
     "/docs", "/redoc", "/openapi.json",
 }
 
@@ -77,9 +85,17 @@ def _startup():
 
 
 # ---------- 基础接口 ----------
+@app.get("/api/health")
+def health():
+    """启动器探活专用：只报告进程存活，不泄露任何训练/儿童信息。"""
+    return {"ok": True}
+
+
 @app.get("/api/status")
-def system_status():
+def system_status(request: Request):
     from services.training_service import training
+    # 训练状态里含儿童档案、识别结果等敏感字段；越权统一 404 脱敏。
+    ownership.ensure_session_owned(request, training.session_id)
     return {"service": "星伴AI", "training": training.status()}
 
 

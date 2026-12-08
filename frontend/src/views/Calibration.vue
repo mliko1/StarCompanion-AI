@@ -34,8 +34,11 @@
       </template>
       <div class="cam-row">
         <div class="video-frame">
-          <img v-if="cameraOn" :src="streamUrl" class="video" alt="摄像头画面" />
-          <div v-else class="video placeholder">摄像头未启动</div>
+          <img v-if="cameraOn && !cameraStreamError" :src="streamUrl" class="video"
+               alt="摄像头画面" @error="onCameraImageError" />
+          <div v-else class="video placeholder">
+            {{ cameraStreamError ? '摄像头画面暂不可用，请检查连接' : '摄像头未启动' }}
+          </div>
           <div v-if="cameraOn && state === 'collecting'" class="guide-box" :style="guideStyle">
             <span class="guide-label">物品放入此框</span>
           </div>
@@ -108,7 +111,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -117,6 +120,9 @@ const state = ref('idle')
 const count = ref(0)
 const minShots = ref(20)
 const cameraOn = ref(false)
+const cameraStreamError = ref(false)
+watch(cameraOn, (on) => { if (on) cameraStreamError.value = false })
+function onCameraImageError() { cameraStreamError.value = true }
 const models = ref([])
 const message = ref('')
 const error = ref(null)
@@ -165,8 +171,8 @@ async function refresh() {
     error.value = s.error
     progress.value = s.progress || null
     if (s.guide_box_ratio) ratio.value = s.guide_box_ratio
-  } catch (e) {
-    console.warn(e)
+  } catch {
+    // 校准状态轮询偶发失败时保持上一帧画面
   }
 }
 

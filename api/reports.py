@@ -19,12 +19,14 @@ def _visible_child_ids(request: Request):
     from database import models
     session = auth_service.verify_token(token_of(request))
     user = session["username"] if session else None
+    if not user:
+        # 本路由组已由 auth_guard 鉴权；拿不到账号时一律按空集合处理。
+        return []
     db = report_session_local()
     try:
-        q = db.query(models.ChildInfo.id)
-        if user:
-            q = q.filter((models.ChildInfo.owner_username == user) |
-                         (models.ChildInfo.owner_username.is_(None)))
+        q = (db.query(models.ChildInfo.id)
+             .filter((models.ChildInfo.owner_username == user) |
+                     (models.ChildInfo.owner_username.is_(None))))
         return [r[0] for r in q.all()]
     finally:
         db.close()
@@ -63,23 +65,33 @@ def session_video(request: Request, session_id: int):
         db.close()
     if not path:
         raise HTTPException(status_code=404, detail="该训练没有保存视频")
-    full = path if os.path.isabs(path) else os.path.join(ROOT, path)
-    if not os.path.isfile(full):
-        raise HTTPException(status_code=404, detail="视频文件不存在")
-    return FileResponse(full, media_type="video/mp4", filename=os.path.basename(full))
+    full = os.path.realpath(path if os.path.isabs(path)
+                            else os.path.join(ROOT, path))
+    root = os.path.realpath(ROOT)
+    try:
+        inside = os.path.commonpath([root, full]) == root
+    except ValueError:  # 不同盘符
+        inside = False
+    if not inside or not os.path.isfile(full):
+        raise HTTPException(status_code=404, detail="视频文件不存在或路径非法")
+    if os.path.getsize(full) < 1024:
+        raise HTTPException(status_code=410, detail="视频文件损坏或过小，无法回放")
+    return FileResponse(full, media_type="video/mp4",
+                        filename=os.path.basename(full),
+                        content_disposition_type="inline")
 
 
 @router.get("/dashboard")
 def dashboard(request: Request, child_id: int | None = None):
     _check_child(request, child_id)
-    return report_service.dashboard_stats(child_id)
+    return report_service.dashboard_stats(
+        child_id, allowed_child_ids=_visible_child_ids(request))
 
 
 @router.get("/sessions")
 def sessions(request: Request, limit: int = 20):
-    allowed = _visible_child_ids(request)
-    return {"sessions": [s for s in report_service.list_sessions_detailed(limit)
-                         if s.get("child_id") in allowed]}
+    return {"sessions": report_service.list_sessions_detailed(
+        limit, allowed_child_ids=_visible_child_ids(request))}
 
 
 @router.get("/session/{session_id}")
@@ -103,7 +115,8 @@ def report_history(request: Request, child_id: int | None = None,
     """历史训练报告列表（可按儿童与日期范围筛选）。"""
     _check_child(request, child_id)
     from services.professional_report import list_saved
-    return {"reports": list_saved(child_id, date_from, date_to, limit)}
+    return {"reports": list_saved(child_id, date_from, date_to, limit,
+                                  allowed_child_ids=_visible_child_ids(request))}
 
 
 @router.get("/saved/{report_id}")
@@ -128,6 +141,9 @@ def latest_session(child_id: int | None = None, request: Request = None):
         q = db.query(models.TrainingSession)
         if child_id is not None:
             q = q.filter(models.TrainingSession.child_id == child_id)
+        else:
+            q = q.filter(models.TrainingSession.child_id.in_(
+                _visible_child_ids(request)))
         s = q.order_by(models.TrainingSession.start_time.desc()).first()
         return {"session_id": s.id if s else None}
     finally:
@@ -216,23 +232,35 @@ def review(req: ReviewRequest, request: Request = None):
     if not req.is_correct and not req.corrected_result:
         raise HTTPException(status_code=400, detail="标记识别有误时必须填写正确结果")
     from database import models
+    from services.professional_report import regenerate_saved
 
     db = report_session_local()
     try:
         r = crud.add_manual_review(
             req.vision_record_id, req.reviewer, req.is_correct,
             req.corrected_result, req.note, db=db)
-        try:
-            _apply_review_to_profile(req.vision_record_id, req, db=db)
-        except Exception as e:
-            print(f"[review] 个体化回流失败: {e}")
+        # 回流失败必须随整个事务回滚，不能吞掉异常后照常提交。
+        _apply_review_to_profile(req.vision_record_id, req, db=db)
 
         vr = db.get(models.VisionRecord, req.vision_record_id)
         if vr and vr.session_id:
             s = db.get(models.TrainingSession, vr.session_id)
             if s and s.status == "uncertain":
+                raw = dict(vr.raw_result) if isinstance(vr.raw_result, dict) else {}
+                # AI 原始结论保持不确定态（未完成）；人工确认不覆盖原始结果。
+                raw["completed"] = False
+                vr.raw_result = raw
+                if req.is_correct:
+                    # 确认 AI 结论正确：保持原结论（未完成），不翻转为完成。
+                    s.completed = False
+                else:
+                    # 判定 AI 有误：corrected_result.completed 才是真实结论；
+                    # 纠正里没写时按"否定未完成"推断为完成。
+                    s.completed = bool((req.corrected_result or {}).get(
+                        "completed", True))
                 s.status = "confirmed"
-                s.completed = bool(req.is_correct)
+                # 同一事务内重生成快照，避免报告仍显示纠正前的旧结论。
+                regenerate_saved(vr.session_id, db=db)
         db.commit()
         return {"ok": True, "id": r.id}
     except Exception:

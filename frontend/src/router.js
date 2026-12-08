@@ -18,6 +18,7 @@ const routes = [
   { path: '/review', component: Review, meta: { title: '人工确认' } },
   { path: '/settings', component: Settings, meta: { title: '档案与设置' } },
   { path: '/calibration', component: Calibration, meta: { title: '家庭校准' } },
+  { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 
 // hash 模式：后端静态挂载无需额外的路由回退配置

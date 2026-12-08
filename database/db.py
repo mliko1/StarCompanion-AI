@@ -111,10 +111,14 @@ def init_db():
 
     Base.metadata.create_all(bind=engine)
     _ensure_indexes()
-    # 演示库/显式开启时才写演示儿童与 demo 账号，正式库保持干净
+    # 演示库/显式开启时才写演示儿童与 demo 账号；正式库默认不写演示儿童。
     include_demo = os.environ.get("XINGBAN_SEED_DEMO") == "1" or \
         os.path.basename(DB_PATH) in ("xingban_demo.db", "xingban_test.db")
     seed.seed_all(include_demo=include_demo)
+    if not include_demo:
+        # README 与登录页承诺 demo/123456：正式库仅在账号表为空时补种，
+        # seed_users 内部有空表检查，不会覆盖用户已注册的账号。
+        seed.seed_users()
     _cleanup_stale_sessions()
 
 

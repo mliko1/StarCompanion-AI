@@ -16,6 +16,11 @@ data/voice_settings.json
 data/xingban_demo.db
 data/xingban_demo.db-shm
 data/xingban_demo.db-wal
+data/*.db
+data/*.db-*
+data/*.sqlite
+data/*.sqlite-*
+data/*-journal
 data/*.bak
 data/*.old
 data/sequence_logs/
