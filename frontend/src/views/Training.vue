@@ -158,6 +158,7 @@ import { ElMessage } from 'element-plus'
 import api, {
   getSavedChildId, normalizeChildId, saveSelectedChildId, resolveSelectedChildId,
 } from '../api'
+import { createVisibilityPoll } from '../poll'
 
 const tasks = ref([])
 const scenes = ref([])
@@ -316,7 +317,11 @@ function openScreen() {
   const url = window.location.href.split('#')[0] + '#/training-screen'
   const w = window.open(url, 'starcompanion_train_screen',
     'width=1280,height=860,menubar=no,toolbar=no,location=no,status=no')
-  if (w) w.focus()
+  if (w) {
+    w.focus()
+    return
+  }
+  ElMessage.warning('浏览器拦截了弹窗，请允许本站弹出窗口后重试')
 }
 
 async function prepareCameraAndScreen() {
@@ -421,17 +426,18 @@ async function stop() {
   refreshStatus()
 }
 
-let timer = null
+let poll = null
 onMounted(async () => {
   await loadBase()
   if (disposed) return
   await refreshStatus()
   if (disposed) return
-  timer = setInterval(refreshStatus, 2000)
+  poll = createVisibilityPoll(refreshStatus, 2000)
+  poll.start()
 })
 onUnmounted(() => {
   disposed = true
-  if (timer) clearInterval(timer)
+  if (poll) poll.stop()
 })
 </script>
 

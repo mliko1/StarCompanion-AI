@@ -38,6 +38,7 @@
         <span>待确认的识别结果</span>
         <el-button size="small" style="float: right" @click="load">刷新</el-button>
       </template>
+      <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
       <el-table :data="records" size="small">
         <el-table-column prop="id" label="#" width="60" />
         <el-table-column label="识别时间" width="180">

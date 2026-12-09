@@ -38,6 +38,7 @@
           <el-button type="primary" size="small" round @click="openAdd">新增儿童</el-button>
         </div>
       </template>
+      <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
       <el-table :data="children" size="small">
         <el-table-column prop="id" label="#" width="50" />
         <el-table-column prop="nickname" label="昵称" />
@@ -81,6 +82,7 @@
 
     <el-card shadow="never" class="block">
       <template #header>训练任务列表（{{ tasks.length }} 项）</template>
+      <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
       <el-table :data="tasks" size="small" max-height="360">
         <el-table-column prop="name" label="任务名称" />
         <el-table-column label="类型" width="100">
@@ -118,6 +120,7 @@
           <el-slider v-model="voiceForm.volume" :min="0" :max="100" style="width: 180px" />
         </div>
       </div>
+      <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
       <el-table :data="voiceRows" size="small">
         <el-table-column prop="label" label="提示场景" width="120" />
         <el-table-column prop="sample" label="默认播报内容" />

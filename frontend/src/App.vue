@@ -226,6 +226,28 @@ body {
 .el-table__body tr:hover > td.el-table__cell { background: #f7fafe !important; }
 .el-table::before { display: none; }
 
+.table-scroll-hint { display: none; }
+@media (max-width: 768px) {
+  .table-scroll-hint {
+    display: block;
+    margin: 0 0 8px;
+    color: #7b8aa0;
+    font-size: 12px;
+  }
+  .el-table__body-wrapper .el-scrollbar__wrap--hidden-default {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+  .el-table__body-wrapper .el-scrollbar__wrap--hidden-default::-webkit-scrollbar {
+    display: block;
+    height: 6px;
+  }
+  .el-table__body-wrapper .el-scrollbar__wrap--hidden-default::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+    border-radius: 3px;
+  }
+}
+
 /* ---------- 表单控件 ---------- */
 .el-input__wrapper,
 .el-textarea__inner,

@@ -35,4 +35,8 @@ router.beforeEach(async (to) => {
   return true
 })
 
+router.afterEach((to) => {
+  document.title = to.meta.title ? `${to.meta.title} - 星伴AI` : '星伴AI · 家庭康复训练'
+})
+
 export default router

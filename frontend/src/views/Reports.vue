@@ -40,6 +40,7 @@
 
         <el-card shadow="never" class="block">
           <template #header>后续训练计划推荐</template>
+          <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
           <el-table :data="plan" size="small">
             <el-table-column type="index" label="#" width="50" />
             <el-table-column prop="name" label="训练任务" />
@@ -70,6 +71,7 @@
               </div>
             </div>
           </template>
+          <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
           <el-table :data="historyReports" size="small" border v-loading="historyLoading" max-height="420" class="history-table">
             <el-table-column prop="report_date" label="报告日期" width="112" align="center" />
             <el-table-column label="儿童" width="96" align="center">
@@ -94,6 +96,7 @@
       <el-tab-pane label="训练记录" name="sessions">
         <el-card shadow="never" class="block">
           <template #header>训练记录明细</template>
+          <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
           <el-table :data="sessions" size="small">
             <el-table-column prop="task_name" label="任务" />
             <el-table-column prop="child" label="儿童" width="90" />
@@ -128,6 +131,7 @@
           </div>
           <el-tag :type="report.summary.completed ? 'success' : 'warning'" effect="dark">{{ report.summary.score_label }}</el-tag>
         </div>
+        <div class="table-scroll-hint">↔ 报告表格可左右滑动查看完整内容</div>
 
         <div class="pr-section">一、本次训练要点速览</div>
         <ul class="pr-list highlights">
@@ -214,6 +218,7 @@ import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
 import api from '../api'
 import LineIcon from '../components/LineIcon.vue'
+import { createVisibilityPoll } from '../poll'
 
 const router = useRouter()
 const data = ref(null)
@@ -415,7 +420,7 @@ function renderCharts(d) {
   }
 }
 
-let timer = null
+let poll = null
 onMounted(async () => {
   window.addEventListener('resize', resizeCharts)
   await loadChildren()
@@ -424,11 +429,12 @@ onMounted(async () => {
   if (disposed) return
   await loadHistory()
   if (disposed) return
-  timer = setInterval(load, 10000)
+  poll = createVisibilityPoll(load, 10000)
+  poll.start()
 })
 onUnmounted(() => {
   disposed = true
-  if (timer) clearInterval(timer)
+  if (poll) poll.stop()
   window.removeEventListener('resize', resizeCharts)
   Object.values(_charts).forEach((c) => c && c.dispose())
   Object.keys(_charts).forEach((key) => delete _charts[key])

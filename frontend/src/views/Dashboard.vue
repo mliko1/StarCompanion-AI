@@ -65,6 +65,7 @@ import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import api from '../api'
 import LineIcon from '../components/LineIcon.vue'
+import { createVisibilityPoll } from '../poll'
 
 const router = useRouter()
 const stats = ref(null)
@@ -114,9 +115,13 @@ async function load() {
     loadInFlight = false
   }
 }
-let timer = null
-onMounted(() => { load(); timer = setInterval(load, 5000) })
-onUnmounted(() => { if (timer) clearInterval(timer) })
+let poll = null
+onMounted(() => {
+  load()
+  poll = createVisibilityPoll(load, 5000)
+  poll.start()
+})
+onUnmounted(() => { if (poll) poll.stop() })
 </script>
 
 <style scoped>

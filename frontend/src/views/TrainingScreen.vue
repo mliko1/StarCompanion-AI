@@ -89,6 +89,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { createVisibilityPoll } from '../poll'
 
 const status = ref(null)
 const streamUrl = '/api/camera/stream_pose'
@@ -220,17 +221,18 @@ async function ensureCamera() {
 
 function onFsChange() { isFullscreen.value = !!currentFullscreenElement() }
 
-let timer = null
+let poll = null
 onMounted(() => {
   ensureCamera()
   refresh()
-  if (!disposed) timer = setInterval(refresh, 1000)
+  poll = createVisibilityPoll(refresh, 1000)
+  poll.start()
   document.addEventListener('fullscreenchange', onFsChange)
   document.addEventListener('webkitfullscreenchange', onFsChange)
 })
 onUnmounted(() => {
   disposed = true
-  if (timer) clearInterval(timer)
+  if (poll) poll.stop()
   document.removeEventListener('fullscreenchange', onFsChange)
   document.removeEventListener('webkitfullscreenchange', onFsChange)
 })
@@ -265,6 +267,14 @@ onUnmounted(() => {
 .info-block p b { color: #26374d; font-weight: 600; }
 .info-block .empty { color: #7b8aa0; }
 .control-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.control-btns .el-button.is-disabled,
+.control-btns .el-button.is-disabled:hover {
+  background: #eef1f6 !important;
+  border-color: #e2e7ef !important;
+  color: #a6afbd !important;
+  opacity: 1;
+  cursor: not-allowed;
+}
 .tip { margin-top: 10px; font-size: 11px !important; color: #7b8aa0 !important; line-height: 1.6 !important; }
 .steps { display: flex; flex-wrap: wrap; gap: 6px; }
 .step-chip { padding: 4px 8px; border-radius: 14px; background: #eef5fe; color: #4a90e8; font-size: 11px; }

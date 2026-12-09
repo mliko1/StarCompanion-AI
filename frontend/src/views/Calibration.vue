@@ -114,6 +114,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { createVisibilityPoll } from '../poll'
 
 const className = ref('my_box')
 const state = ref('idle')
@@ -204,12 +205,13 @@ async function cancel() {
   await _runAction(() => api.stopCalibration())
 }
 
-let timer = null
+let poll = null
 onMounted(() => {
   refresh()
-  timer = setInterval(refresh, 1500)
+  poll = createVisibilityPoll(refresh, 1500)
+  poll.start()
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { if (poll) poll.stop() })
 </script>
 
 <style scoped>
