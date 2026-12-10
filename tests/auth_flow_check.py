@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""登录闭环自检：未登录拦截、登录、会话、退出、修改密码、桌面端令牌。
+"""登录闭环自检：未登录拦截、登录、会话、退出、修改密码、数据隔离。
 
 用法：先启动后端（默认 8001 端口可用环境变量 BASE_URL 覆盖），再运行本脚本。
 """
@@ -20,7 +20,7 @@ results = []
 
 
 def call(opener, method, path, data=None, token=None):
-    headers = {"Content-Type": "application/json", "X-Desktop-Client": "1"}
+    headers = {"Content-Type": "application/json"}
     if token:
         headers["Cookie"] = "xb_token=" + token
     req = urllib.request.Request(
@@ -165,13 +165,6 @@ def main():
     code, data = call(pw_web, "POST", "/api/auth/change-password",
                       {"old_password": new_pwd, "new_password": new_pwd})
     check("改密接口要求登录态", code == 401, f"status={code}")
-
-    code, data = call(plain, "POST", "/api/auth/desktop-token", {})
-    token = data.get("token", "")
-    check("本机桌面端令牌可获取", code == 200 and bool(token), f"status={code}")
-
-    code, _ = call(plain, "GET", "/api/children", token=token)
-    check("桌面端令牌可访问业务接口", code == 200, f"status={code}")
 
     test_isolation()
 

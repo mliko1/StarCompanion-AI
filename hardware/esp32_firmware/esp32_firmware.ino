@@ -1,7 +1,7 @@
 /*
  * 星伴AI · ESP32 智能交互盒固件
  * -----------------------------------------
- * 与桌面端 hardware/esp32_controller.py 配套使用。
+ * 与后端 hardware/esp32_controller.py 配套使用。
  *
  * 串口协议（115200 8N1，行尾 \n）：
  *   电脑 -> ESP32:

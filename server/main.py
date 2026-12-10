@@ -19,7 +19,6 @@ from api import auth as auth_api
 from api.auth import token_of
 from api import calibration as calibration_api
 from api import device as device_api
-from api import app as app_api
 from api import voice as voice_api
 from api import camera as camera_api
 from api import personalization as personalization_api
@@ -36,7 +35,7 @@ app = FastAPI(title="星伴AI 训练管理后端", version="2.0.0")
 
 # 允许本机与局域网内设备（手机/平板）访问；不能与 allow_credentials=True
 # 同时使用 allow_origins=["*"]（浏览器会拒绝该组合，且等于对任意站点开放）。
-# 桌面原生请求不带 Origin，CORSMiddleware 会直接放行，无需列入白名单。
+# 本机脚本/自动化请求不带 Origin，CORSMiddleware 会直接放行，无需列入白名单。
 ALLOWED_ORIGIN_REGEX = (
     r"^https?://(?:localhost|127\.0\.0\.1|\[::1\]"
     r"|(?:10|192\.168)\.\d{1,3}\.\d{1,3}"
@@ -54,7 +53,7 @@ app.add_middleware(
 # 登录前可访问的接口；其余 /api/* 一律要求有效令牌
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
-    "/api/auth/desktop-token", "/api/health",
+    "/api/health",
     "/docs", "/redoc", "/openapi.json",
 }
 
@@ -154,7 +153,6 @@ app.include_router(reports_api.router)
 app.include_router(personalization_api.router)
 app.include_router(calibration_api.router)
 app.include_router(device_api.router)
-app.include_router(app_api.router)
 app.include_router(voice_api.router)
 
 

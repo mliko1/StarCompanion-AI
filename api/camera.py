@@ -49,7 +49,7 @@ def start_camera():
 
 @router.get("/snapshot_pose")
 def snapshot_pose():
-    """带骨架的单帧快照（JPEG），桌面端 AI 监控区显示。"""
+    """带骨架的单帧快照（JPEG），训练大屏显示。"""
     frame = camera.get_pose_frame()
     if frame is None:
         return Response(status_code=503)
@@ -67,7 +67,7 @@ def stream_pose():
 
 @router.get("/snapshot")
 def snapshot():
-    """单帧快照（JPEG），供桌面端显示画面（无需解析 MJPEG 流）。"""
+    """单帧快照（JPEG），供训练大屏显示画面（无需解析 MJPEG 流）。"""
     frame = camera.get_frame()
     if frame is None:
         return Response(status_code=503)

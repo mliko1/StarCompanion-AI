@@ -3,7 +3,6 @@
     <div class="page-head">
       <h2 class="page-title">首页仪表盘</h2>
       <div class="head-actions">
-        <el-button type="primary" round @click="openDesktop">打开儿童训练端</el-button>
         <el-button round @click="openScreen">训练大屏</el-button>
       </div>
     </div>
@@ -61,7 +60,6 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import api from '../api'
 import LineIcon from '../components/LineIcon.vue'
@@ -88,13 +86,6 @@ const stateMap = { idle: '空闲', running: '训练中', paused: '已暂停', do
 const stateText = computed(() => status.value ? (stateMap[status.value.state] || status.value.state) : '')
 const stateType = computed(() =>
   ({ running: 'primary', paused: 'warning', done: 'success', aborted: 'info', idle: 'info' }[status.value && status.value.state] || 'info'))
-
-async function openDesktop() {
-  try {
-    const r = await api.launchDesktop()
-    ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg || '已请求启动' })
-  } catch (e) { ElMessage.error('启动失败，请确认网页在电脑本机打开') }
-}
 
 function openScreen() { router.push('/training-screen') }
 

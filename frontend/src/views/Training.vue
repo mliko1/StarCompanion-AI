@@ -59,14 +59,17 @@
           </el-select>
         </el-form-item>
         <el-form-item label="所需提示">
-          <el-select v-model="promptLevel" style="width: 100%">
-            <el-option v-for="(label, i) in promptLabels" :key="i" :label="label" :value="i" />
-          </el-select>
-          <div class="field-hint">指孩子完成动作需要多少辅助，不代表是否播放语音。</div>
+          <el-tag type="primary" effect="light">语音提示</el-tag>
+          <div class="field-hint">已移除没有实际内容的视觉提示、动作示范和家长协助；新训练统一按语音提示记录。</div>
+          <div class="voice-preview">
+            <b>实际播报内容：</b>
+            开始「我们开始啦，来做这个动作吧」；下一轮「第几个动作，第几轮，准备好咯」；鼓励「做得好，真棒！」；结束「今天的训练结束啦，真棒！」
+            <span>家长录音优先，音色可在「档案与设置」调整。</span>
+          </div>
         </el-form-item>
         <el-form-item label="语音播报">
           <el-switch v-model="voiceEnabled" active-text="开" inactive-text="关" />
-          <span class="field-hint">默认按「所需提示」自动决定（语音提示及以上才播），也可手动开关；音色与家长录音在「档案与设置」里调整。</span>
+          <span class="field-hint">默认开启；关闭后只记录语音提示等级，不播放声音。</span>
         </el-form-item>
         <el-form-item label="识别灵敏度">
           <el-select v-model="sensitivity" style="width: 100%">
@@ -74,7 +77,7 @@
             <el-option label="标准（默认）" value="standard" />
             <el-option label="严格（减少误判）" value="strict" />
           </el-select>
-          <div class="field-hint">网页端与儿童桌面端使用同一套识别规则；孩子动作幅度小建议选宽松。</div>
+          <div class="field-hint">孩子动作幅度小建议选宽松；识别过宽误判多时选严格。</div>
         </el-form-item>
         <el-form-item v-if="selectedTask && selectedTask.type === 'skill'" label="自定义物品候选">
           <div class="cont-tags">
@@ -169,11 +172,9 @@ const cameraStreamError = ref(false)
 let disposed = false
 const taskId = ref('')
 const sceneId = ref('')
-const promptLevel = ref(0)
-const voiceEnabled = ref(false)
-const sensitivity = ref('standard')  // 与桌面端共用：relaxed / standard / strict
-// 语音开关与提示等级解耦：默认仅「语音提示」及以上等级播报，家长可手动覆盖
-watch(promptLevel, (v) => { voiceEnabled.value = (v >= 2) }, { immediate: true })
+const promptLevel = ref(2)            // 固定为语音提示，兼容历史报告等级
+const voiceEnabled = ref(true)        // 默认真实播报，家长可临时关闭
+const sensitivity = ref('standard')  // relaxed / standard / strict
 const autoScreen = ref(true)
 const status = ref(null)
 const customModels = ref([])
@@ -182,7 +183,6 @@ const KIND_TEXT = { strengthen: '需加强', consolidate: '巩固', new: '新动
 const KIND_TYPE = { strengthen: 'danger', consolidate: 'warning', new: 'primary', review: 'info' }
 function kindText(k) { return KIND_TEXT[k] || k }
 function kindType(k) { return KIND_TYPE[k] || 'info' }
-const promptLabels = ['独立完成', '视觉提示', '语音提示', '动作示范', '家长协助']
 const streamUrl = '/api/camera/stream'
 
 const STEP_MAP = {
@@ -464,6 +464,12 @@ onUnmounted(() => {
 .plan-info { flex: 1; }
 .plan-go { flex-shrink: 0; align-self: center; }
 .field-hint { color: #8a91a6; font-size: 12px; line-height: 1.5; margin-top: 4px; }
+.voice-preview {
+  margin-top: 6px; padding: 8px 10px; border-radius: 8px;
+  background: #f6f9fd; color: #5a6a80; font-size: 12px; line-height: 1.7;
+}
+.voice-preview b { color: #0b63ce; }
+.voice-preview span { display: block; color: #8a91a6; }
 .plan-name { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .plan-rate { color: #8a91a6; font-size: 12px; font-weight: 400; }
 .plan-reps { margin-left: 4px; }

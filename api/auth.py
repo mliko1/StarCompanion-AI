@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
-"""登录与会话接口。浏览器用 HttpOnly Cookie 保存令牌，桌面端用 Authorization 头。"""
-
-from urllib.parse import urlparse
+"""登录与会话接口。浏览器用 HttpOnly Cookie 保存令牌，自动化可用 Authorization 头。"""
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -33,20 +31,6 @@ def token_of(request: Request) -> str | None:
     if header.lower().startswith("bearer "):
         return header[7:].strip()
     return request.cookies.get(COOKIE)
-
-
-def _is_local_origin(origin: str | None) -> bool:
-    """桌面原生请求没有 Origin（直接放行）；浏览器只允许本机回环来源。"""
-    if not origin:
-        return True
-    try:
-        parsed = urlparse(origin)
-    except ValueError:
-        return False
-    return (parsed.scheme in ("http", "https")
-            and parsed.hostname in ("localhost", "127.0.0.1", "::1")
-            and not parsed.username and not parsed.password
-            and parsed.path in ("", "/"))
 
 
 def _set_cookie(response: JSONResponse, token: str, hours: int):
@@ -103,20 +87,4 @@ def change_password(req: PasswordRequest, request: Request):
     auth_service.revoke_token(token_of(request))
     response = JSONResponse({"ok": True, "msg": msg})
     response.delete_cookie(COOKIE, path="/")
-    return response
-
-
-@router.post("/desktop-token")
-def desktop_token(request: Request):
-    """本机桌面端专用令牌（仅 127.0.0.1 / ::1 可获取，无需交互登录）。"""
-    host = request.client.host if request.client else ""
-    if host not in ("127.0.0.1", "::1"):
-        raise HTTPException(status_code=403, detail="仅允许本机桌面端获取")
-    if request.headers.get("x-desktop-client", "").strip() != "1":
-        raise HTTPException(status_code=403, detail="缺少桌面客户端证明")
-    if not _is_local_origin(request.headers.get("origin")):
-        raise HTTPException(status_code=403, detail="仅允许本机来源")
-    token = auth_service.create_session("desktop", role="desktop", hours=24 * 7)
-    response = JSONResponse({"ok": True, "token": token})
-    _set_cookie(response, token, 24 * 7)
     return response
