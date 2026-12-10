@@ -25,12 +25,46 @@ http.interceptors.response.use(
       ElMessage.error('服务暂时不可用，请稍后重试')
     } else if (status === 0 && err.code !== 'ERR_CANCELED') {
       ElMessage.error('无法连接服务，请检查是否已启动训练系统')
+    } else if (status >= 400) {
+      const detail = err.response && err.response.data && err.response.data.detail
+      ElMessage.error(typeof detail === 'string' && detail ? detail : '请求失败，请检查填写内容')
     }
     return Promise.reject(err)
   },
 )
 
 export { http }
+
+// 当前训练儿童统一保存在 localStorage，所有启动训练请求都显式携带该 id。
+export const SELECTED_CHILD_KEY = 'xb_selected_child_id'
+
+export function normalizeChildId(value) {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : value
+}
+
+export function getSavedChildId() {
+  return normalizeChildId(localStorage.getItem(SELECTED_CHILD_KEY))
+}
+
+export function saveSelectedChildId(value) {
+  const id = normalizeChildId(value)
+  if (id == null) localStorage.removeItem(SELECTED_CHILD_KEY)
+  else localStorage.setItem(SELECTED_CHILD_KEY, String(id))
+  return id
+}
+
+// 优先级：后端状态中的 child_id > 已保存 id > 儿童列表第一个。
+export function resolveSelectedChildId(children, savedId, statusChildId) {
+  const list = Array.isArray(children) ? children : []
+  const candidates = [statusChildId, savedId]
+  for (const raw of candidates) {
+    const id = normalizeChildId(raw)
+    if (id != null && list.some((c) => normalizeChildId(c.id) === id)) return id
+  }
+  return list.length ? normalizeChildId(list[0].id) : null
+}
 
 export default {
   // 基础
@@ -74,4 +108,12 @@ export default {
   startCalibration: (payload) => http.post('/api/calibration/collect/start', payload),
   finishCalibration: () => http.post('/api/calibration/finish'),
   stopCalibration: () => http.post('/api/calibration/stop'),
+  // 个性化语音（音色 + 家长录音）
+  voiceSettings: () => http.get('/api/voice/settings'),
+  saveVoiceSettings: (payload) => http.post('/api/voice/settings', payload),
+  voiceVoices: () => http.get('/api/voice/voices'),
+  voiceRecordings: () => http.get('/api/voice/recordings'),
+  uploadVoiceRecording: (key, blob) =>
+    http.post(`/api/voice/recordings/${key}`, blob, { headers: { 'Content-Type': 'audio/wav' } }),
+  deleteVoiceRecording: (key) => http.delete(`/api/voice/recordings/${key}`),
 }

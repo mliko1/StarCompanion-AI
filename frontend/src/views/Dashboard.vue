@@ -60,11 +60,12 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import api from '../api'
 import LineIcon from '../components/LineIcon.vue'
+import { createVisibilityPoll } from '../poll'
 
 const router = useRouter()
 const stats = ref(null)
@@ -77,9 +78,9 @@ const cards = computed(() => {
   if (!stats.value) return []
   return [
     { label: '累计训练次数', value: stats.value.total, icon: 'activity' },
-    { label: '任务完成率', value: (stats.value.completion_rate * 100).toFixed(0) + '%', icon: 'completion' },
-    { label: '提示依赖指数 PDI', value: stats.value.pdi.toFixed(2), icon: 'pdi' },
-    { label: '独立完成率', value: (stats.value.independent_rate * 100).toFixed(0) + '%', icon: 'independence' },
+    { label: '任务完成率', value: ((stats.value.completion_rate || 0) * 100).toFixed(0) + '%', icon: 'completion' },
+    { label: '提示依赖指数 PDI', value: (stats.value.pdi || 0).toFixed(2), icon: 'pdi' },
+    { label: '独立完成率', value: ((stats.value.independent_rate || 0) * 100).toFixed(0) + '%', icon: 'independence' },
   ]
 })
 
@@ -97,7 +98,10 @@ async function openDesktop() {
 
 function openScreen() { router.push('/training-screen') }
 
+let loadInFlight = false
 async function load() {
+  if (loadInFlight) return
+  loadInFlight = true
   try {
     const [d, s, ss] = await Promise.all([api.dashboard(), api.status(), api.sessions(8)])
     stats.value = d.data
@@ -105,13 +109,19 @@ async function load() {
     sessions.value = ss.data.sessions
     suggestions.value = d.data.suggestions || []
     loadFailed.value = false
-  } catch (e) {
+  } catch {
     loadFailed.value = true
-    console.warn(e)
+  } finally {
+    loadInFlight = false
   }
 }
-onMounted(load)
-setInterval(load, 5000)
+let poll = null
+onMounted(() => {
+  load()
+  poll = createVisibilityPoll(load, 5000)
+  poll.start()
+})
+onUnmounted(() => { if (poll) poll.stop() })
 </script>
 
 <style scoped>

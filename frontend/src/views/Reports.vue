@@ -40,6 +40,7 @@
 
         <el-card shadow="never" class="block">
           <template #header>后续训练计划推荐</template>
+          <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
           <el-table :data="plan" size="small">
             <el-table-column type="index" label="#" width="50" />
             <el-table-column prop="name" label="训练任务" />
@@ -70,6 +71,7 @@
               </div>
             </div>
           </template>
+          <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
           <el-table :data="historyReports" size="small" border v-loading="historyLoading" max-height="420" class="history-table">
             <el-table-column prop="report_date" label="报告日期" width="112" align="center" />
             <el-table-column label="儿童" width="96" align="center">
@@ -94,6 +96,7 @@
       <el-tab-pane label="训练记录" name="sessions">
         <el-card shadow="never" class="block">
           <template #header>训练记录明细</template>
+          <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
           <el-table :data="sessions" size="small">
             <el-table-column prop="task_name" label="任务" />
             <el-table-column prop="child" label="儿童" width="90" />
@@ -119,7 +122,7 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="reportVisible" title="训练分析报告 · 家长反馈" width="820px" top="3vh" class="pr-dialog">
+    <el-dialog v-model="reportVisible" title="训练分析报告 · 家长反馈" width="min(820px, 92vw)" top="3vh" class="pr-dialog">
       <template v-if="report">
         <div class="pr-head">
           <div>
@@ -128,6 +131,7 @@
           </div>
           <el-tag :type="report.summary.completed ? 'success' : 'warning'" effect="dark">{{ report.summary.score_label }}</el-tag>
         </div>
+        <div class="table-scroll-hint">↔ 报告表格可左右滑动查看完整内容</div>
 
         <div class="pr-section">一、本次训练要点速览</div>
         <ul class="pr-list highlights">
@@ -208,12 +212,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
 import api from '../api'
 import LineIcon from '../components/LineIcon.vue'
+import { createVisibilityPoll } from '../poll'
 
 const router = useRouter()
 const data = ref(null)
@@ -231,6 +236,9 @@ const promptChart = ref(null)
 const sceneChart = ref(null)
 const trendChart = ref(null)
 const promptLabels = ['独立', '视觉', '语音', '示范', '家长协助']
+let disposed = false
+let loading = false
+let historyLoadingInFlight = false
 
 const KIND_TEXT = { strengthen: '需加强', consolidate: '巩固', new: '新动作', review: '复习' }
 const KIND_TYPE = { strengthen: 'danger', consolidate: 'warning', new: 'primary', review: 'info' }
@@ -244,22 +252,28 @@ const cards = computed(() => {
   const d = data.value
   return [
     { label: '训练次数', value: d.total, icon: 'activity' },
-    { label: '任务完成率', value: (d.completion_rate * 100).toFixed(0) + '%', icon: 'completion' },
-    { label: '提示依赖指数 PDI', value: d.pdi.toFixed(2), icon: 'pdi' },
-    { label: '独立完成率', value: (d.independent_rate * 100).toFixed(0) + '%', icon: 'independence' },
+    { label: '任务完成率', value: ((d.completion_rate || 0) * 100).toFixed(0) + '%', icon: 'completion' },
+    { label: '提示依赖指数 PDI', value: (d.pdi || 0).toFixed(2), icon: 'pdi' },
+    { label: '独立完成率', value: ((d.independent_rate || 0) * 100).toFixed(0) + '%', icon: 'independence' },
   ]
 })
 
 async function load() {
+  if (disposed || loading) return
+  loading = true
   try {
     const [d, s] = await Promise.all([api.dashboard(childId.value), api.sessions(50)])
+    if (disposed) return
     data.value = d.data
     plan.value = d.data.plan || []
     sessions.value = s.data.sessions
     await nextTick()
+    if (disposed) return
     renderCharts(d.data)
-  } catch (e) {
-    ElMessage.error('统计数据加载失败，请稍后重试')
+  } catch {
+    if (!disposed) ElMessage.error('统计数据加载失败，请稍后重试')
+  } finally {
+    loading = false
   }
 }
 
@@ -270,24 +284,27 @@ function reload() {
 
 function onTabChange(name) {
   if (name !== 'overview') return
-  nextTick(() => {
-    Object.values(_charts).forEach((c) => c && c.resize())
-  })
+  nextTick(() => { resizeCharts() })
 }
 
 async function loadChildren() {
   try {
     const c = await api.children()
-    children.value = c.data.children
-  } catch (e) { ElMessage.warning('儿童档案加载失败') }
+    if (!disposed) children.value = c.data.children
+  } catch {
+    if (!disposed) ElMessage.warning('儿童档案加载失败')
+  }
 }
 
 async function openReport(sessionId) {
   try {
     const r = await api.professionalReport(sessionId)
+    if (disposed) return
     report.value = r.data
     reportVisible.value = true
-  } catch (e) { console.warn(e); ElMessage.warning('专业报告加载失败') }
+  } catch {
+    if (!disposed) ElMessage.warning('专业报告加载失败')
+  }
 }
 
 function childName(id) {
@@ -296,6 +313,8 @@ function childName(id) {
 }
 
 async function loadHistory() {
+  if (disposed || historyLoadingInFlight) return
+  historyLoadingInFlight = true
   historyLoading.value = true
   try {
     const params = {}
@@ -305,29 +324,40 @@ async function loadHistory() {
       params.date_to = historyRange.value[1]
     }
     const r = await api.reportHistory(params)
-    historyReports.value = r.data.reports
-  } catch (e) { console.warn(e) } finally { historyLoading.value = false }
+    if (!disposed) historyReports.value = r.data.reports
+  } catch {
+    if (!disposed) ElMessage.error('历史报告加载失败，请稍后重试')
+  } finally {
+    historyLoadingInFlight = false
+    historyLoading.value = false
+  }
 }
 
 async function openSaved(reportId) {
   try {
     const r = await api.savedReport(reportId)
+    if (disposed) return
     report.value = r.data
     reportVisible.value = true
-  } catch (e) { console.warn(e); ElMessage.warning('报告加载失败') }
+  } catch {
+    if (!disposed) ElMessage.warning('报告加载失败')
+  }
 }
 
 async function openLastReport() {
   try {
     const r = await api.latestSession()
+    if (disposed) return
     if (!r.data.session_id) { ElMessage.warning('暂无训练记录'); return }
     await openReport(r.data.session_id)
-  } catch (e) { console.warn(e) }
+  } catch {
+    if (!disposed) ElMessage.error('最近报告加载失败，请稍后重试')
+  }
 }
 
 function goTrainWithPlan() {
-  if (!report.value || !report.value.next_plan.length) return
-  const ids = report.value.next_plan.map(p => p.task_id).filter(Boolean)
+  if (!report.value || !(report.value.next_plan || []).length) return
+  const ids = (report.value.next_plan || []).map(p => p.task_id).filter(Boolean)
   if (!ids.length) { ElMessage.warning('暂无可训练任务'); return }
   sessionStorage.setItem('plan_task_ids', JSON.stringify(ids))
   reportVisible.value = false
@@ -341,7 +371,12 @@ function _chart(el, key) {
   return _charts[key]
 }
 
+function resizeCharts() {
+  Object.values(_charts).forEach((c) => c && c.resize())
+}
+
 function renderCharts(d) {
+  if (disposed) return
   const axis = {
     axisLine: { lineStyle: { color: 'rgba(120,130,180,0.25)' } },
     axisLabel: { color: '#7a8199', fontSize: 11 },
@@ -385,12 +420,25 @@ function renderCharts(d) {
   }
 }
 
+let poll = null
 onMounted(async () => {
+  window.addEventListener('resize', resizeCharts)
   await loadChildren()
+  if (disposed) return
   await load()
+  if (disposed) return
   await loadHistory()
+  if (disposed) return
+  poll = createVisibilityPoll(load, 10000)
+  poll.start()
 })
-setInterval(load, 10000)
+onUnmounted(() => {
+  disposed = true
+  if (poll) poll.stop()
+  window.removeEventListener('resize', resizeCharts)
+  Object.values(_charts).forEach((c) => c && c.dispose())
+  Object.keys(_charts).forEach((key) => delete _charts[key])
+})
 </script>
 
 <style scoped>

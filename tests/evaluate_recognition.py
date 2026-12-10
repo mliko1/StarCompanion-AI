@@ -295,8 +295,9 @@ def write_outputs(frame_result, tracker_result, source_name, sweeps):
             t, counts["tp"], counts["fp"], counts["fn"], p, r, f1))
         if f1 > best_f1:
             best_t, best_f1 = t, f1
-    lines += ["", f"当前默认判定等效于阈值 0.50；本次样本 F1 最高阈值为 **{best_t:.2f}**"
-              f"（F1={best_f1:.3f}）。", ""]
+    lines += ["", f"内置基准 F1 最高阈值为 **{best_t:.2f}**（F1={best_f1:.3f}）；"
+              "生产链路自 v3.17 起按灵敏度使用 0.52 / 0.52 / 0.54，"
+              "两者口径不同，不可直接等同。", ""]
 
     lines += ["## 四、交叉误报（真实标签 → 误报动作）", ""]
     for title, result in (("单帧规则口径", frame_result), ("生产链路口径", tracker_result)):

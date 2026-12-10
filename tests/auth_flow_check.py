@@ -20,7 +20,7 @@ results = []
 
 
 def call(opener, method, path, data=None, token=None):
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "X-Desktop-Client": "1"}
     if token:
         headers["Cookie"] = "xb_token=" + token
     req = urllib.request.Request(
@@ -37,6 +37,61 @@ def call(opener, method, path, data=None, token=None):
 def check(name, ok, detail=""):
     results.append((name, ok))
     print(("PASS" if ok else "FAIL"), name, detail)
+
+
+def _new_client():
+    """独立的 Cookie 会话（模拟一个独立浏览器/账号）。"""
+    j = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(j))
+
+
+def test_isolation():
+    """数据隔离自检：跨账号儿童档案 / 方案 / 改删均不可越权。"""
+    print("\n== 数据隔离（水平越权防护）==")
+    ts = int(time.time())
+    name_a, name_b = f"iso_a_{ts}", f"iso_b_{ts}"
+
+    code, _ = call(plain, "POST", "/api/auth/register",
+                   {"username": name_a, "password": "123456"})
+    check("隔离测试账号A注册", code == 200, f"status={code}")
+    code, _ = call(plain, "POST", "/api/auth/register",
+                   {"username": name_b, "password": "123456"})
+    check("隔离测试账号B注册", code == 200, f"status={code}")
+
+    ca, cb = _new_client(), _new_client()
+    code, _ = call(ca, "POST", "/api/auth/login",
+                   {"username": name_a, "password": "123456"})
+    check("账号A登录", code == 200, f"status={code}")
+    code, _ = call(cb, "POST", "/api/auth/login",
+                   {"username": name_b, "password": "123456"})
+    check("账号B登录", code == 200, f"status={code}")
+
+    nick = f"隔离儿童A_{ts}"
+    code, data = call(ca, "POST", "/api/children", {"nickname": nick})
+    child_a = data.get("child", {}).get("id") if data.get("ok") else None
+    check("账号A创建儿童档案", code == 200 and child_a is not None,
+          f"child_id={child_a}")
+
+    code, data = call(ca, "GET", "/api/children")
+    ids_a = [c["id"] for c in data.get("children", [])]
+    check("账号A能看到自己的儿童", child_a in ids_a, str(ids_a))
+
+    code, data = call(cb, "GET", "/api/children")
+    ids_b = [c["id"] for c in data.get("children", [])]
+    check("账号B看不到账号A的儿童", child_a not in ids_b, str(ids_b))
+
+    code, _ = call(cb, "GET", f"/api/plan?child_id={child_a}")
+    check("账号B越权查方案被拒(404)", code == 404, f"status={code}")
+
+    code, _ = call(cb, "PUT", f"/api/children/{child_a}",
+                   {"nickname": "越权改名"})
+    check("账号B越权改档案被拒(404)", code == 404, f"status={code}")
+
+    code, _ = call(cb, "DELETE", f"/api/children/{child_a}")
+    check("账号B越权删档案被拒(404)", code == 404, f"status={code}")
+
+    code, _ = call(ca, "GET", f"/api/plan?child_id={child_a}")
+    check("账号A正常访问自己的方案", code == 200, f"status={code}")
 
 
 def main():
@@ -117,6 +172,8 @@ def main():
 
     code, _ = call(plain, "GET", "/api/children", token=token)
     check("桌面端令牌可访问业务接口", code == 200, f"status={code}")
+
+    test_isolation()
 
     failed = [name for name, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} 通过")

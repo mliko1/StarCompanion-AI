@@ -21,14 +21,14 @@
         </el-form-item>
         <el-form-item label="惯用手">
           <el-radio-group v-model="handForm.preferred_hand">
-            <el-radio-button label="left">左手</el-radio-button>
-            <el-radio-button label="right">右手</el-radio-button>
-            <el-radio-button label="both">双手</el-radio-button>
-            <el-radio-button label="unknown">不确定</el-radio-button>
+            <el-radio-button value="left">左手</el-radio-button>
+            <el-radio-button value="right">右手</el-radio-button>
+            <el-radio-button value="both">双手</el-radio-button>
+            <el-radio-button value="unknown">不确定</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="submitHand">保存惯用手</el-button>
+          <el-button type="primary" :loading="handSaving" @click="submitHand">保存惯用手</el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -38,6 +38,7 @@
         <span>待确认的识别结果</span>
         <el-button size="small" style="float: right" @click="load">刷新</el-button>
       </template>
+      <div class="table-scroll-hint">↔ 左右滑动查看完整表格</div>
       <el-table :data="records" size="small">
         <el-table-column prop="id" label="#" width="60" />
         <el-table-column label="识别时间" width="180">
@@ -66,15 +67,15 @@
       <div v-if="!records.length" class="muted">暂无待确认记录</div>
     </el-card>
 
-    <el-dialog v-model="videoVisible" title="训练片段回放" width="720px" :close-on-click-modal="false">
-      <video v-if="videoUrl" :src="videoUrl" controls autoplay style="width: 100%; background: #000; border-radius: 8px" />
+    <el-dialog v-model="videoVisible" title="训练片段回放" width="min(720px, 92vw)" :close-on-click-modal="false">
+      <video v-if="videoUrl" ref="videoPlayer" :src="videoUrl" controls autoplay style="width: 100%; background: #000; border-radius: 8px" />
       <p v-else class="muted">该记录没有可用的训练视频</p>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -82,8 +83,10 @@ const records = ref([])
 const children = ref([])
 const tasks = ref([])
 const submitting = ref(false)
+const handSaving = ref(false)
 const videoVisible = ref(false)
 const videoUrl = ref('')
+const videoPlayer = ref(null)
 const handForm = ref({ child_id: null, task_id: null, preferred_hand: 'right' })
 
 function openVideo(row) {
@@ -92,14 +95,28 @@ function openVideo(row) {
 }
 
 async function load() {
-  const r = await api.vision(true)
-  records.value = r.data.records
+  try {
+    const r = await api.vision(true)
+    records.value = r.data.records
+  } catch (e) {
+    ElMessage.error('待确认记录加载失败，请稍后重试')
+  }
 }
 
 async function loadMeta() {
-  children.value = (await api.children()).data.children
-  const all = (await api.tasks()).data.tasks
-  tasks.value = all.filter((t) => t.type === 'action')
+  try {
+    children.value = (await api.children()).data.children
+    const all = (await api.tasks()).data.tasks
+    tasks.value = all.filter((t) => t.type === 'action')
+    if (handForm.value.child_id == null && children.value.length) {
+      handForm.value.child_id = children.value[0].id
+    }
+    if (!handForm.value.task_id && tasks.value.length) {
+      handForm.value.task_id = tasks.value[0].task_id
+    }
+  } catch (e) {
+    ElMessage.error('孩子或任务列表加载失败，请稍后重试')
+  }
 }
 
 async function submitHand() {
@@ -107,10 +124,24 @@ async function submitHand() {
     ElMessage.warning('请先选择孩子和任务')
     return
   }
-  const r = await api.confirmHand(handForm.value)
-  if (r.data && r.data.ok) ElMessage.success('已记录该孩子的惯用手')
-  else ElMessage.error((r.data && r.data.msg) || '保存失败')
+  if (handSaving.value) return
+  handSaving.value = true
+  try {
+    const r = await api.confirmHand(handForm.value)
+    if (r.data && r.data.ok) ElMessage.success('已记录该孩子的惯用手')
+    else ElMessage.error((r.data && r.data.msg) || '保存失败')
+  } catch (e) {
+    ElMessage.error('保存失败，请检查后端连接')
+  } finally {
+    handSaving.value = false
+  }
 }
+
+watch(videoVisible, (open) => {
+  if (open || !videoPlayer.value) return
+  videoPlayer.value.pause()
+  videoPlayer.value.currentTime = 0
+})
 
 async function confirm(row, isCorrect) {
   if (!isCorrect && !row.corrected_text) {

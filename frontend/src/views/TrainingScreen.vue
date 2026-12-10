@@ -14,10 +14,11 @@
 
     <div class="screen-body">
       <div class="video-area">
-        <img v-if="cameraRunning" :src="streamUrl" class="video" alt="摄像头实时画面" />
+        <img v-if="cameraRunning && !cameraImageError" :src="streamUrl" class="video"
+             alt="摄像头实时画面" @error="onCameraImageError" />
         <div v-else class="video placeholder">
           <div class="ph-icon">摄像头</div>
-          <p>{{ cameraError ? cameraError : '摄像头启动中，请稍候…' }}</p>
+          <p>{{ cameraError || (cameraImageError ? '摄像头画面暂不可用，请检查连接' : '摄像头启动中，请稍候…') }}</p>
         </div>
         <div v-if="status && status.state !== 'idle'" class="video-overlay">
           <div class="overlay-top">
@@ -74,7 +75,8 @@
           <h3>最近事件</h3>
           <ul class="events">
             <li v-for="(e, i) in status.events.slice(-6).reverse()" :key="i">
-              <span class="ev-time">{{ fmtTime(e.ts) }}</span> {{ e.text || e.event || e.type }}
+              <span class="ev-time">{{ fmtTime(e.timestamp) }}</span>
+              {{ e.event_name || e.event_type || '训练事件' }}
             </li>
           </ul>
         </div>
@@ -84,9 +86,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { createVisibilityPoll } from '../poll'
 
 const status = ref(null)
 const streamUrl = '/api/camera/stream_pose'
@@ -107,7 +110,12 @@ const stateText = computed(() => ({
   running: '训练中', paused: '已暂停', done: '已完成', aborted: '已结束', idle: '空闲',
 }[state.value] || state.value))
 const cameraRunning = computed(() => status.value && status.value.camera && status.value.camera.running)
+watch(cameraRunning, (running) => { if (running) cameraImageError.value = false })
 const cameraError = ref('')
+const cameraImageError = ref(false)
+let disposed = false
+let refreshInFlight = false
+let ensureCameraInFlight = false
 const planPercent = computed(() => {
   const s = status.value
   if (!s || !s.plan_mode || !s.plan_total) return 0
@@ -115,72 +123,128 @@ const planPercent = computed(() => {
 })
 
 function fmtTime(ts) {
-  if (!ts) return ''
-  const d = new Date(ts * 1000)
+  if (ts == null || ts === '') return ''
+  const d = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
   return d.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
-async function refresh() {
-  try {
-    const r = await api.trainingStatus()
-    status.value = r.data
-  } catch (e) { console.warn(e) }
+function onCameraImageError() {
+  cameraImageError.value = true
 }
 
-async function pause() { await api.pauseTraining(); refresh() }
-async function resume() { await api.resumeTraining(); refresh() }
-async function stop() {
-  await api.stopTraining()
+async function refresh() {
+  if (disposed || refreshInFlight) return
+  refreshInFlight = true
+  try {
+    const r = await api.trainingStatus()
+    if (!disposed) status.value = r.data
+  } catch {
+    // 状态轮询偶发失败不影响大屏展示
+  } finally {
+    refreshInFlight = false
+  }
+}
+
+async function pause() {
+  try { await api.pauseTraining(); ElMessage.success('已暂停训练') }
+  catch (e) { ElMessage.error('暂停失败，请检查后端连接') }
   refresh()
-  ElMessage.success('训练已结束，请到报告栏目查看报告')
+}
+async function resume() {
+  try { await api.resumeTraining(); ElMessage.success('已继续训练') }
+  catch (e) { ElMessage.error('恢复失败，请检查后端连接') }
+  refresh()
+}
+async function stop() {
+  try {
+    await api.stopTraining()
+    ElMessage.success('训练已结束，请到报告栏目查看报告')
+  } catch (e) { ElMessage.error('结束训练失败，请检查后端连接') }
+  refresh()
+}
+
+function currentFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null
+}
+
+function requestFullscreen(el) {
+  const fn = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen
+  return fn ? fn.call(el) : Promise.reject(new Error('fullscreen unsupported'))
+}
+
+function exitFullscreen() {
+  const fn = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen
+  return fn ? fn.call(document) : Promise.reject(new Error('fullscreen unsupported'))
 }
 
 async function toggleFullscreen() {
   try {
-    if (!document.fullscreenElement) {
-      await document.documentElement.requestFullscreen()
+    if (!currentFullscreenElement()) {
+      await requestFullscreen(document.documentElement)
       isFullscreen.value = true
     } else {
-      await document.exitFullscreen()
+      await exitFullscreen()
       isFullscreen.value = false
     }
-  } catch (e) { console.warn(e) }
-}
-
-function closeWindow() { window.close() }
-
-async function ensureCamera() {
-  try {
-    const s = await api.cameraStatus()
-    if (s.data.running) { cameraError.value = ''; return }
-    const r = await api.startCamera()
-    if (r.data && r.data.ok === false) cameraError.value = r.data.msg || '摄像头启动失败'
-    else cameraError.value = ''
-    await refresh()
-  } catch (e) {
-    console.warn(e)
-    cameraError.value = '摄像头启动失败，请检查设备连接'
+  } catch {
+    ElMessage.warning('浏览器不允许切换全屏，请手动按 F11')
   }
 }
 
-function onFsChange() { isFullscreen.value = !!document.fullscreenElement }
+function closeWindow() {
+  window.close()
+  // 浏览器可能拦截脚本关窗（非 window.open 打开的页面）
+  setTimeout(() => {
+    if (!window.closed) ElMessage.info('请手动关闭此标签页')
+  }, 300)
+}
 
-let timer = null
+async function ensureCamera() {
+  if (disposed || ensureCameraInFlight) return
+  ensureCameraInFlight = true
+  try {
+    const s = await api.cameraStatus()
+    if (disposed) return
+    if (s.data.running) { cameraError.value = ''; return }
+    const r = await api.startCamera()
+    if (disposed) return
+    if (r.data && r.data.ok === false) cameraError.value = r.data.msg || '摄像头启动失败'
+    else cameraError.value = ''
+    await refresh()
+  } catch {
+    if (!disposed) cameraError.value = '摄像头启动失败，请检查设备连接'
+  } finally {
+    ensureCameraInFlight = false
+  }
+}
+
+function onFsChange() { isFullscreen.value = !!currentFullscreenElement() }
+
+let poll = null
 onMounted(() => {
   ensureCamera()
   refresh()
-  timer = setInterval(refresh, 1000)
+  poll = createVisibilityPoll(refresh, 1000)
+  poll.start()
   document.addEventListener('fullscreenchange', onFsChange)
+  document.addEventListener('webkitfullscreenchange', onFsChange)
 })
 onUnmounted(() => {
-  clearInterval(timer)
+  disposed = true
+  if (poll) poll.stop()
   document.removeEventListener('fullscreenchange', onFsChange)
+  document.removeEventListener('webkitfullscreenchange', onFsChange)
 })
 </script>
 
 <style scoped>
 /* 与主站一致的浅色系：--bg #f3f7fc / --surface #fff / --primary #0b63ce */
-.screen { height: 100vh; display: flex; flex-direction: column; padding: 18px 22px; background: #f3f7fc; color: #26374d; }
+.screen {
+  height: 100vh; height: 100dvh;
+  display: flex; flex-direction: column; padding: 18px 22px;
+  background: #f3f7fc; color: #26374d;
+}
 .screen-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .screen-head h1 { font-size: 22px; font-weight: 600; color: #0f172a; letter-spacing: -0.4px; }
 .screen-head p { color: #7b8aa0; font-size: 12px; margin-top: 4px; }
@@ -203,6 +267,14 @@ onUnmounted(() => {
 .info-block p b { color: #26374d; font-weight: 600; }
 .info-block .empty { color: #7b8aa0; }
 .control-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.control-btns .el-button.is-disabled,
+.control-btns .el-button.is-disabled:hover {
+  background: #eef1f6 !important;
+  border-color: #e2e7ef !important;
+  color: #a6afbd !important;
+  opacity: 1;
+  cursor: not-allowed;
+}
 .tip { margin-top: 10px; font-size: 11px !important; color: #7b8aa0 !important; line-height: 1.6 !important; }
 .steps { display: flex; flex-wrap: wrap; gap: 6px; }
 .step-chip { padding: 4px 8px; border-radius: 14px; background: #eef5fe; color: #4a90e8; font-size: 11px; }

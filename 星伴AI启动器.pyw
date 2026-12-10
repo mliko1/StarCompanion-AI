@@ -147,6 +147,7 @@ class Launcher(tk.Tk):
         self.configure(bg="#f3f7fc")
         self.proc = None
         self._pending_url = None   # 后端就绪后要打开的页面
+        self._starting = False     # 防止连点重复启动多个后端
         self._build()
 
     def _build(self):
@@ -161,10 +162,12 @@ class Launcher(tk.Tk):
 
         btn_style = dict(font=("Microsoft YaHei", 13, "bold"), fg="white",
                          width=22, height=2, relief="flat", cursor="hand2")
-        tk.Button(self, text="打开训练系统", bg="#0b63ce",
-                  command=self.start_system, **btn_style).pack(pady=5)
-        tk.Button(self, text="打开儿童训练大屏", bg="#2e9e6b",
-                  command=self.open_screen, **btn_style).pack(pady=5)
+        self.btn_start = tk.Button(self, text="打开训练系统", bg="#0b63ce",
+                                   command=self.start_system, **btn_style)
+        self.btn_start.pack(pady=5)
+        self.btn_screen = tk.Button(self, text="打开儿童训练大屏", bg="#2e9e6b",
+                                    command=self.open_screen, **btn_style)
+        self.btn_screen.pack(pady=5)
         row = tk.Frame(self, bg="#f3f7fc")
         row.pack(pady=10)
         tk.Button(row, text="创建桌面快捷方式", font=("Microsoft YaHei", 10),
@@ -178,15 +181,37 @@ class Launcher(tk.Tk):
         self.status.config(text=text, fg=color)
         self.update_idletasks()
 
+    def _set_starting(self, on):
+        self._starting = on
+        state = tk.DISABLED if on else tk.NORMAL
+        self.btn_start.config(state=state)
+        self.btn_screen.config(state=state)
+
     def start_system(self, open_url=None):
         # open_url：后端就绪后直接打开的页面；默认首页，大屏按钮传大屏地址
-        self._pending_url = open_url or BACKEND_URL
-        if is_ready():
-            self._set("系统已经在运行，正在打开…", "#2e9e6b")
-            webbrowser.open(self._pending_url)
-            self._pending_url = None
+        if self._starting:
             return
+        target = open_url or BACKEND_URL
+        self._pending_url = target
+        self._set_starting(True)
+        self._set("正在检查系统状态…", "#a06a1f")
+        # is_ready() 是 HTTP 请求，必须在后台线程执行
+        threading.Thread(
+            target=self._check_already_ready, args=(target,), daemon=True).start()
+
+    def _check_already_ready(self, target):
+        try:
+            ready = is_ready()
+        except Exception:
+            ready = False
+        if ready:
+            self.after(0, lambda: self._open_ready(target, already=True))
+        else:
+            self.after(0, lambda: self._launch_backend(target))
+
+    def _launch_backend(self, target):
         if not PY or not os.path.exists(PY):
+            self._set_starting(False)
             self._set("找不到 Python 运行环境，请确认 .venv 与 exe 在同一目录", "#a12d2d")
             return
         self._set("正在启动，请稍候约 10 秒…", "#a06a1f")
@@ -196,44 +221,74 @@ class Launcher(tk.Tk):
                 creationflags=CREATE_NO_WINDOW,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
+            self._set_starting(False)
             self._set(f"启动失败：{e}", "#a12d2d")
             return
         threading.Thread(target=self._wait_ready, daemon=True).start()
+
+    def _open_ready(self, target, already=False):
+        self._pending_url = None
+        self._set_starting(False)
+        self._set("系统已经在运行，正在打开…" if already else "启动成功！已打开页面", "#2e9e6b")
+        webbrowser.open(target)
 
     def _wait_ready(self):
         for _ in range(60):
             if is_ready():
                 target = self._pending_url or BACKEND_URL
-                self._pending_url = None
-                self.after(0, lambda: self._set("启动成功！已打开页面", "#2e9e6b"))
-                webbrowser.open(target)
+                self.after(0, lambda t=target: self._open_ready(t))
                 return
             if self.proc and self.proc.poll() is not None:
-                self.after(0, lambda: self._set("启动失败，请查看 README 排错", "#a12d2d"))
+                self.after(0, lambda: (
+                    self._set_starting(False),
+                    self._set("启动失败，请查看 README 排错", "#a12d2d")))
                 return
             time.sleep(1)
-        self.after(0, lambda: self._set("启动超时，请检查杀毒软件是否拦截", "#a12d2d"))
+        self.after(0, lambda: (
+            self._set_starting(False),
+            self._set("启动超时，请检查杀毒软件是否拦截", "#a12d2d")))
 
     def open_screen(self):
         # 后端没启动也直接拉起，不再要求先点「打开训练系统」
         target = BACKEND_URL + "/#/training-screen"
-        if is_ready():
-            webbrowser.open(target)
-            self._set("已打开训练大屏", "#2e9e6b")
-            return
-        self.start_system(open_url=target)
+        self._set("正在检查训练大屏…", "#a06a1f")
+        threading.Thread(
+            target=self._check_screen_ready, args=(target,), daemon=True).start()
+
+    def _check_screen_ready(self, target):
+        try:
+            ready = is_ready()
+        except Exception:
+            ready = False
+        if ready:
+            self.after(0, lambda: self._open_screen_ready(target))
+        else:
+            self.after(0, lambda: self.start_system(open_url=target))
+
+    def _open_screen_ready(self, target):
+        webbrowser.open(target)
+        self._set("已打开训练大屏", "#2e9e6b")
 
     def stop_system(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5)
-            except Exception:
-                self.proc.kill()
-            self.proc = None
-            self._set("系统已停止", "#4b5568")
-        else:
+        proc = self.proc
+        if not proc or proc.poll() is not None:
             self._set("系统未由本启动器运行（可在任务管理器结束 python 进程）", "#a06a1f")
+            return
+        self._set("正在停止系统…", "#a06a1f")
+        proc.terminate()
+        self.proc = None
+        # wait() 可能阻塞数秒，放到后台线程，完成后再回 GUI 更新文案
+        threading.Thread(target=self._wait_stopped, args=(proc,), daemon=True).start()
+
+    def _wait_stopped(self, proc):
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        self.after(0, lambda: self._set("系统已停止", "#4b5568"))
 
     def shortcut(self):
         ok, msg = create_shortcut()

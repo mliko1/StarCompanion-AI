@@ -5,11 +5,12 @@
 数值型参数（幅度/时长/速度）由训练过程逐步积累样本收敛，不在此手动设置。
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from core.personalization import PersonalProfile
 from database import crud
+from services import ownership
 
 router = APIRouter(prefix="/api/personalization", tags=["personalization"])
 
@@ -24,15 +25,18 @@ class ConfirmHandRequest(BaseModel):
 
 
 @router.get("/profiles")
-def profiles(child_id: int | None = None, task_id: int | None = None):
+def profiles(child_id: int | None = None, task_id: int | None = None,
+             request: Request = None):
     """查询个体化档案（含观察样本/人工确认/状态/置信度）。"""
+    ownership.ensure_child_owned(request, child_id)
     rows = crud.list_personal_profiles(child_id=child_id, task_id=task_id)
     return {"profiles": [_profile_to_dict(r) for r in rows]}
 
 
 @router.post("/confirm_hand")
-def confirm_hand(req: ConfirmHandRequest):
+def confirm_hand(req: ConfirmHandRequest, request: Request = None):
     """家长/老师确认孩子完成某任务时的惯用手（确认后立即生效）。"""
+    ownership.ensure_child_owned(request, req.child_id)
     if req.preferred_hand not in _HAND_VALUES:
         return {"ok": False, "msg": f"preferred_hand 取值非法：{req.preferred_hand}"}
     task = crud.get_task_by_task_id(req.task_id)

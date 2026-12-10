@@ -13,8 +13,8 @@
           style="width: 260px"
           :disabled="busy"
         />
-        <el-button type="primary" :disabled="busy" @click="startCollect">开始展示</el-button>
-        <el-button :disabled="state !== 'collecting'" @click="cancel">取消</el-button>
+        <el-button type="primary" :disabled="busy" :loading="actionLoading" @click="startCollect">开始展示</el-button>
+        <el-button :disabled="state !== 'collecting'" :loading="actionLoading" @click="cancel">取消</el-button>
       </div>
       <p class="hint">把物品放进画面中央的绿色框，缓慢转动不同角度，系统会自动拍照。</p>
     </el-card>
@@ -34,8 +34,11 @@
       </template>
       <div class="cam-row">
         <div class="video-frame">
-          <img v-if="cameraOn" :src="streamUrl" class="video" alt="摄像头画面" />
-          <div v-else class="video placeholder">摄像头未启动</div>
+          <img v-if="cameraOn && !cameraStreamError" :src="streamUrl" class="video"
+               alt="摄像头画面" @error="onCameraImageError" />
+          <div v-else class="video placeholder">
+            {{ cameraStreamError ? '摄像头画面暂不可用，请检查连接' : '摄像头未启动' }}
+          </div>
           <div v-if="cameraOn && state === 'collecting'" class="guide-box" :style="guideStyle">
             <span class="guide-label">物品放入此框</span>
           </div>
@@ -45,12 +48,14 @@
             type="success"
             size="large"
             :disabled="state !== 'collecting' || count < 5"
+            :loading="actionLoading"
             @click="finish"
           >
             结束展示并训练
           </el-button>
           <p v-if="state === 'collecting'" class="hint">
             现在把物品放进绿框，缓慢转动 / 移动它，画面每变化一次系统就自动拍一张。
+            满 5 张即可结束训练，建议展示到 {{ minShots }} 张以上效果更好。
           </p>
           <el-alert
             v-if="state === 'training'"
@@ -106,15 +111,19 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { createVisibilityPoll } from '../poll'
 
 const className = ref('my_box')
 const state = ref('idle')
 const count = ref(0)
 const minShots = ref(20)
 const cameraOn = ref(false)
+const cameraStreamError = ref(false)
+watch(cameraOn, (on) => { if (on) cameraStreamError.value = false })
+function onCameraImageError() { cameraStreamError.value = true }
 const models = ref([])
 const message = ref('')
 const error = ref(null)
@@ -123,6 +132,7 @@ const ratio = ref(0.6)
 const streamUrl = '/api/camera/stream'
 
 const busy = computed(() => state.value === 'collecting' || state.value === 'training')
+const actionLoading = ref(false)
 
 const alert = computed(() => {
   if (state.value === 'error' && error.value) return { type: 'error', text: error.value }
@@ -162,37 +172,46 @@ async function refresh() {
     error.value = s.error
     progress.value = s.progress || null
     if (s.guide_box_ratio) ratio.value = s.guide_box_ratio
+  } catch {
+    // 校准状态轮询偶发失败时保持上一帧画面
+  }
+}
+
+async function _runAction(fn) {
+  if (actionLoading.value) return
+  actionLoading.value = true
+  try {
+    const r = await fn()
+    ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
   } catch (e) {
-    console.warn(e)
+    ElMessage.error('操作失败，请检查后端连接')
+  } finally {
+    actionLoading.value = false
+    await refresh()
   }
 }
 
 async function startCollect() {
   const name = (className.value || '').trim()
   if (!name) { ElMessage.warning('请先填写类名'); return }
-  const r = await api.startCalibration({ class_name: name })
-  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
-  refresh()
+  await _runAction(() => api.startCalibration({ class_name: name }))
 }
 
 async function finish() {
-  const r = await api.finishCalibration()
-  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
-  refresh()
+  await _runAction(() => api.finishCalibration())
 }
 
 async function cancel() {
-  const r = await api.stopCalibration()
-  ElMessage({ type: r.data.ok ? 'success' : 'warning', message: r.data.msg })
-  refresh()
+  await _runAction(() => api.stopCalibration())
 }
 
-let timer = null
+let poll = null
 onMounted(() => {
   refresh()
-  timer = setInterval(refresh, 1500)
+  poll = createVisibilityPoll(refresh, 1500)
+  poll.start()
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { if (poll) poll.stop() })
 </script>
 
 <style scoped>

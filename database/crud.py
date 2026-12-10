@@ -3,7 +3,8 @@
 
 import datetime
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, select
+from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 
 from core.personalization import PROFILE_PARAMS
 from database import models
@@ -208,14 +209,28 @@ def add_vision_record(session_id, model_version_id=None, raw_result=None,
         db.close()
 
 
+def pending_vision_condition():
+    """待人工复核条件：真实列名是 uncertainty，不是 uncertain。"""
+    reviewed = select(models.ManualReview.vision_record_id)
+    return and_(models.VisionRecord.uncertainty.is_(True),
+                ~models.VisionRecord.id.in_(reviewed))
+
+
+# 编译级保护：列名写错时导入期即失败，不会等到用户打开待复核列表才出错。
+_PENDING_SQL = str(
+    select(models.VisionRecord.id)
+    .where(pending_vision_condition())
+    .compile(dialect=sqlite_dialect()))
+if "uncertainty" not in _PENDING_SQL:
+    raise RuntimeError("vision_result.uncertainty 列缺失，待复核查询编译失败")
+
+
 def list_vision_records(limit=100, pending_only=False):
     db = SessionLocal()
     try:
         q = db.query(models.VisionRecord).order_by(models.VisionRecord.id.desc())
         if pending_only:
-            reviewed = db.query(models.ManualReview.vision_record_id).subquery()
-            q = q.filter(models.VisionRecord.uncertain.is_(True)).filter(
-                ~models.VisionRecord.id.in_(reviewed))
+            q = q.filter(pending_vision_condition())
         return q.limit(limit).all()
     finally:
         db.close()

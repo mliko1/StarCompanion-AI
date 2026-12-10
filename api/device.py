@@ -36,9 +36,12 @@ def connect(req: PortRequest):
 
 @router.post("/disconnect")
 def disconnect():
-    from hardware.esp32_controller import esp32
-    esp32.close()
-    return {"ok": True, "msg": "设备已断开"}
+    try:
+        from hardware.esp32_controller import esp32
+        esp32.close()
+        return {"ok": True, "msg": "设备已断开"}
+    except Exception as e:
+        return {"ok": False, "msg": f"断开设备失败：{e}"}
 
 
 @router.post("/led")
