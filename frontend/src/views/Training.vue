@@ -60,7 +60,6 @@
         </el-form-item>
         <el-form-item label="所需提示">
           <el-tag type="primary" effect="light">语音提示</el-tag>
-          <div class="field-hint">已移除没有实际内容的视觉提示、动作示范和家长协助；新训练统一按语音提示记录。</div>
           <div class="voice-preview">
             <b>实际播报内容：</b>
             开始「我们开始啦，来做这个动作吧」；下一轮「第几个动作，第几轮，准备好咯」；鼓励「做得好，真棒！」；结束「今天的训练结束啦，真棒！」
