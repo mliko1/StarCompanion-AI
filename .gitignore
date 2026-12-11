@@ -86,8 +86,15 @@ vision/clap_hands.py
 docs/phase3_implementation_report.md
 docs/phase3_test_report.md
 
-# ===== 演示文稿重建时自动生成的中间素材（由 build_deck.py 生成）=====
+# ===== 演示文稿重建时自动生成的中间素材（由 build_deck.py / build_from_template.py 生成）=====
 docs/ppt_redesign/assets/
+docs/ppt_redesign/_build_tmp.pptx
+# 用户提供的模板原件与视觉校验产物（本地保留，不入库）
+docs/ppt_redesign/template/
+docs/ppt_redesign/ppt模板.zip
+docs/ppt_redesign/qa_*/
+docs/ppt_redesign/qa_final.pdf
+docs/ppt_redesign/*_grid_*.png
 
 # ===== 从 C 盘工作区迁来的历史资料（本地保留，不入库）=====
 _归档_C盘工作区/
