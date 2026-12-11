@@ -85,3 +85,6 @@ vision/raise_hand.py
 vision/clap_hands.py
 docs/phase3_implementation_report.md
 docs/phase3_test_report.md
+
+# ===== 演示文稿重建时自动生成的中间素材（由 build_deck.py 生成）=====
+docs/ppt_redesign/assets/
