@@ -73,6 +73,26 @@
 - **规范数据库 14 张表（含账号表）**：AI 识别结果与人工确认分开存储，可追溯
 - **多设备访问**：电脑运行算法与摄像头，手机/平板通过局域网浏览器操作
 
+### 识别精度增强技术（在基础 YOLO + MediaPipe Pose 之上）
+
+项目不是只把 YOLO 和 MediaPipe Pose 接起来；在基础检测/姿态模型之上已落地以下增强技术，用于提高动作与人-物交互识别准确度：
+
+| 技术 | 实现位置 | 解决的问题 |
+|---|---|---|
+| MediaPipe HandLandmarker 21 点手部关键点 + 五点掌心 | `services/camera_service.py`、`vision/pose_utils.py` | 拍手/拿取等交互不再只依赖 Pose 的 4 点掌心；手部模型缺失时回退 Pose |
+| 姿态/手部同帧号对齐 + 同帧去重 | `services/camera_service.py`、`services/training_service.py` | 避免轮询重复消费同一帧导致动作被重复计数 |
+| 身体尺度归一化（肩宽） | `vision/action_base.py`、`vision/action_engine.py` | 儿童离摄像头远近、体型差异不再明显改变动作阈值 |
+| 自适应关键点平滑 | `vision/pose_utils.py`（`AdaptiveLandmarkSmoother`） | 慢动作强平滑去抖，快动作自动减弱平滑避免拖尾 |
+| 主人体锁定 + 手部一对一关联 | `vision/pose_utils.py`（`select_primary_pose`、`associate_hands`） | 多人入镜时锁定目标儿童，避免家长抢识别或左右手错配 |
+| YOLO + ByteTrack 跟踪 ID | `vision/object_detector.py` | 同类物品按 ID 稳定跟踪，防物品串台 |
+| 100 动作声明式规则引擎 + 连续置信度 + ActionTracker | `vision/action_engine.py`、`services/training_service.py` | 从布尔命中改为「命中率 × 规则裕量」，并用连续帧确认过滤误判 |
+| 人工复核回流个体化阈值 | `services/training_service.py`、`core/personalization.py` | 家长确认纠正后按儿童建立幅度/速度/惯用手参考范围 |
+| 连续行为 FSM + DTW 相似度 | `vision/behavior_sequence.py`、`vision/dtw_similarity.py` | 支撑「寻找→接近→拿起→移动→放入」多步骤任务与时序相似度判定 |
+| 家庭校准自定义 YOLO + 多模型合并 | `services/calibration_service.py`、`vision/object_detector.py` | 识别自家物品，COCO 与自定义模型结果合并 |
+| Precision/Recall/F1 评估闭环 | `tests/evaluate_recognition.py`、`scripts/collect_pose_dataset.py` | 用真实标注样本量化识别质量并回归防退化 |
+
+这些技术与基础模型的关系：`YOLO/自定义 YOLO` 负责“看见物品”，`MediaPipe Pose/HandLandmarker` 负责“看见人和手”，上表中的规则、跟踪、时序、置信度与个体化机制负责“判断动作是否真的完成”。
+
 ## 界面说明
 
 系统运行时以网页界面为准：首页看统计与当前训练状态，训练页看摄像头与识别过程，
@@ -83,8 +103,8 @@
 |---|---|
 | 后端 | FastAPI + Uvicorn + SQLAlchemy + SQLite + Pydantic |
 | 前端 | Vue3 + Element Plus + ECharts + Axios |
-| 视觉 | OpenCV + MediaPipe Pose + Ultralytics YOLO + NumPy |
-| 算法 | 规则式交互识别 + FSM 有限状态机 + DTW 相似度 |
+| 视觉 | OpenCV + MediaPipe Pose + MediaPipe HandLandmarker + Ultralytics YOLO + ByteTrack + NumPy |
+| 算法 | 声明式规则引擎 + ActionTracker + 自适应关键点平滑 + 肩宽归一化 + FSM 有限状态机 + DTW 相似度 + 连续置信度/个体化阈值 |
 | 语音 | edge-tts 神经网络自然音色（默认，离线回退 Windows SAPI5）；下拉选择即试听，音色/语速/音量可选，家长录音优先播放（`services/tts.py`、`api/voice.py`） |
 | 硬件 | ESP32 串口控制器（需实物联调） |
 
