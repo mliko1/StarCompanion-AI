@@ -13,6 +13,7 @@ data/backups/
 data/videos/
 data/voice/
 data/voice_settings.json
+data/tts_cache/
 data/xingban_demo.db
 data/xingban_demo.db-shm
 data/xingban_demo.db-wal

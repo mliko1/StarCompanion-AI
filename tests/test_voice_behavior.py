@@ -103,6 +103,55 @@ def test_sensitivity_levels():
         training.sensitivity, training.miss_tolerance, training.effective = old
 
 
+def test_preview_bypasses_toggle_and_recording():
+    old_play = tts._play_with_config
+    old_dir = tts.VOICE_DIR
+    tmp = tempfile.mkdtemp()
+    calls.clear()
+    tts._play_with_config = lambda text, cfg: calls.append(("preview", text, cfg["voice"]))
+    tts.set_enabled(False)
+    tts.VOICE_DIR = tmp
+    try:
+        with open(os.path.join(tmp, "start.wav"), "wb") as f:
+            f.write(b"fake wav")
+        result = tts.preview("这是试听", voice="zh-CN-YunxiNeural")
+        assert result["ok"] is True
+        assert calls == [("preview", "这是试听", "zh-CN-YunxiNeural")]
+    finally:
+        tts.VOICE_DIR = old_dir
+        tts._play_with_config = old_play
+
+
+def test_preview_overrides_settings():
+    old_play = tts._play_with_config
+    old_settings = tts.settings
+    captured = {}
+    tts._play_with_config = lambda text, cfg: captured.update(text=text, cfg=dict(cfg))
+    tts.settings = lambda: {"voice": "old", "rate": 0, "volume": 50}
+    try:
+        tts.preview("你好", voice="zh-CN-XiaoxiaoNeural", rate=2, volume=80)
+        assert captured["cfg"] == {
+            "voice": "zh-CN-XiaoxiaoNeural", "rate": 2, "volume": 80,
+        }
+    finally:
+        tts.settings = old_settings
+        tts._play_with_config = old_play
+
+
+def test_available_voices_and_edge_mapping():
+    old_installed = tts.installed_voices
+    tts.installed_voices = lambda: ["Microsoft Huihui Voice"]
+    try:
+        options = tts.available_voices()
+        assert options[0]["engine"] == "neural"
+        assert any(o["value"] == "zh-CN-XiaoxiaoNeural" for o in options)
+        assert any(o["value"] == "Microsoft Huihui Voice" for o in options)
+    finally:
+        tts.installed_voices = old_installed
+    assert tts._edge_rate(-5) == "-50%"
+    assert tts._edge_volume(100) == "+0%"
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     for fn in tests:

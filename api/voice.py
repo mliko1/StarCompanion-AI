@@ -21,6 +21,13 @@ class VoiceSettings(BaseModel):
     volume: int | None = None
 
 
+class VoicePreview(BaseModel):
+    text: str
+    voice: str | None = None
+    rate: int | None = None
+    volume: int | None = None
+
+
 @router.get("/settings")
 def get_settings():
     return tts.settings()
@@ -33,7 +40,16 @@ def post_settings(data: VoiceSettings):
 
 @router.get("/voices")
 def voices():
-    return {"voices": tts.installed_voices()}
+    return {"voices": tts.available_voices(), "default": tts.settings()["voice"]}
+
+
+@router.post("/preview")
+def preview(data: VoicePreview):
+    """试听当前选择的音色；即使训练语音开关关闭也能听到。"""
+    try:
+        return tts.preview(data.text, data.voice, data.rate, data.volume)
+    except Exception as e:
+        return {"ok": False, "msg": f"试听失败：{e}"}
 
 
 @router.get("/recordings")

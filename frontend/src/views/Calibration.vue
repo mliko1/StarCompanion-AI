@@ -74,7 +74,7 @@
               :stroke-width="8"
               class="train-progress"
             />
-            <div class="hint">训练完全结束后才会导出到下方模型列表，早停可能提前完成。</div>
+            <div class="hint">训练完全结束后才会导出到下方模型列表，并自动加入训练页的自定义物品候选。</div>
           </el-alert>
         </div>
       </div>
@@ -98,14 +98,25 @@
         <el-table-column label="大小" width="120">
           <template #default="{ row }">{{ fmtSize(row.size_bytes) }}</template>
         </el-table-column>
+        <el-table-column label="用途">
+          <template #default="{ row }">
+            训练时作为「{{ row.class_name }}」物品被识别，显示在训练页的自定义物品候选中
+          </template>
+        </el-table-column>
       </el-table>
       <div v-if="state === 'training'" class="muted training-row">
         <el-tag size="small" type="warning">训练中</el-tag>
-        「{{ className }}」正在训练，完成后自动出现在此列表（当前 {{ progress ? progress.epoch + '/' + progress.total + ' 轮' : '准备中' }}）。
+        「{{ pendingModel || className }}」完成后会自动出现在此列表，并同步到训练页
+        （当前 {{ progress ? progress.epoch + '/' + progress.total + ' 轮' : '准备中' }}）。
       </div>
       <div v-if="!models.length && state !== 'training'" class="muted">
-        还没有训练好的模型。训练完成后，这个物品就能被系统自动识别。
+        还没有训练好的模型。训练完成后，这个物品会自动成为训练时的识别候选，无需手动导入。
       </div>
+      <el-alert class="usage-note" type="info" :closable="false" :title="usageHint">
+        <template #default>
+          <router-link to="/training">打开「训练操作」</router-link>，选择生活技能任务即可看到绿色标记的「家庭自定义」物品。
+        </template>
+      </el-alert>
     </el-card>
   </div>
 </template>
@@ -128,6 +139,8 @@ const models = ref([])
 const message = ref('')
 const error = ref(null)
 const progress = ref(null)
+const pendingModel = ref('')
+const usageHint = ref('训练完成后会自动出现在训练页的自定义物品候选中。')
 const ratio = ref(0.6)
 const streamUrl = '/api/camera/stream'
 
@@ -171,6 +184,8 @@ async function refresh() {
     message.value = s.message
     error.value = s.error
     progress.value = s.progress || null
+    pendingModel.value = s.pending_model || ''
+    if (s.usage_hint) usageHint.value = s.usage_hint
     if (s.guide_box_ratio) ratio.value = s.guide_box_ratio
   } catch {
     // 校准状态轮询偶发失败时保持上一帧画面
@@ -246,4 +261,6 @@ onUnmounted(() => { if (poll) poll.stop() })
 .controls { display: flex; flex-direction: column; gap: 14px; }
 .train-progress { margin-top: 10px; }
 .training-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.usage-note { margin-top: 12px; }
+.usage-note a { color: #0b63ce; font-weight: 600; }
 </style>

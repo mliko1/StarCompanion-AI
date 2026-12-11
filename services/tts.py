@@ -7,6 +7,8 @@
 - 播报串行执行，避免多个指令声音重叠。
 """
 
+import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -16,9 +18,26 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOICE_DIR = os.path.join(ROOT, "data", "voice")
 SETTINGS_PATH = os.path.join(ROOT, "data", "voice_settings.json")
 
-DEFAULTS = {"voice": "Microsoft Huihui Voice", "rate": -1, "volume": 100}
+# 默认使用微软神经网络语音，明显比 Windows SAPI 机械音自然；
+# 未安装 edge-tts 或离线时自动回退到系统已安装的中文 SAPI 音色。
+DEFAULTS = {"voice": "zh-CN-XiaoxiaoNeural", "rate": -1, "volume": 100}
+LEGACY_VOICES = {
+    "Microsoft Huihui Voice",
+    "Microsoft Huihui Desktop - Chinese (Simplified)",
+}
+NEURAL_VOICES = (
+    ("zh-CN-XiaoxiaoNeural", "晓晓（自然女声，推荐）"),
+    ("zh-CN-YunxiNeural", "云希（自然男声）"),
+    ("zh-CN-XiaoyiNeural", "晓伊（自然女声）"),
+    ("zh-CN-YunjianNeural", "云健（自然男声）"),
+    ("zh-CN-YunyangNeural", "云扬（自然男声）"),
+)
+NEURAL_IDS = {item[0] for item in NEURAL_VOICES}
 RESULT_KEYS = ("start", "next", "praise", "retry", "uncertain", "finish")
 
+_PLAY_STATES = (3, 6)  # WMP 播放中 / 缓冲中
+_TTS_CACHE_DIR = os.path.join(ROOT, "data", "tts_cache")
+_SAPI_VOICES = None
 _play_lock = threading.Lock()
 _enabled = False
 
@@ -41,6 +60,10 @@ def settings():
             cfg.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
     except (OSError, ValueError, TypeError):
         pass
+    # 历史默认音色是机械感很强的 Huihui，升级后自动切到神经网络音色。
+    # 家长如果之后明确选了 SAPI 音色，则尊重文件里的选择。
+    if cfg["voice"] in LEGACY_VOICES:
+        cfg["voice"] = DEFAULTS["voice"]
     return cfg
 
 
@@ -63,7 +86,10 @@ def save_settings(data):
 
 
 def installed_voices():
-    """列出系统已安装的 SAPI 中文/全部音色，供家长下拉选择。"""
+    """列出系统已安装的 SAPI 音色（进程内缓存，避免每次播报都查询系统）。"""
+    global _SAPI_VOICES
+    if _SAPI_VOICES is not None:
+        return list(_SAPI_VOICES)
     script = (
         "Add-Type -AssemblyName System.Speech;"
         "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
@@ -73,7 +99,21 @@ def installed_voices():
         names = [line.strip() for line in _ps(script).splitlines() if line.strip()]
     except Exception:
         names = []
-    return names or [DEFAULTS["voice"]]
+    _SAPI_VOICES = names or ["Microsoft Huihui Voice"]
+    return list(_SAPI_VOICES)
+
+
+def available_voices():
+    """下拉选项：神经网络自然音色优先，其后是系统 SAPI 音色。"""
+    options = [
+        {"value": value, "label": label, "engine": "neural"}
+        for value, label in NEURAL_VOICES
+    ]
+    for name in installed_voices():
+        if any(o["value"] == name for o in options):
+            continue
+        options.append({"value": name, "label": name, "engine": "sapi"})
+    return options
 
 
 def set_enabled(flag):
@@ -101,9 +141,77 @@ def _play_file(path):
     _ps(script)
 
 
-def _play(text):
-    cfg = settings()
-    voice = str(cfg["voice"]).replace("'", "''")
+def _edge_rate(rate):
+    """SAPI 的 -10~10 映射到 edge-tts 的百分比语速。"""
+    return "%+d%%" % (max(-10, min(10, int(rate))) * 10)
+
+
+def _edge_volume(volume):
+    """edge-tts 的音量是相对 100% 的偏移量。"""
+    return "%+d%%" % (max(0, min(100, int(volume))) - 100)
+
+
+def _neural_cache_path(text, voice, rate, volume):
+    key = f"{text}|{voice}|{rate}|{volume}".encode("utf-8")
+    digest = hashlib.sha256(key).hexdigest()[:24]
+    return os.path.join(_TTS_CACHE_DIR, f"{digest}.mp3")
+
+
+def _synthesize_neural(text, voice, rate, volume):
+    """用 edge-tts 生成自然语音，命中缓存时不再联网。"""
+    try:
+        import edge_tts
+    except ImportError as e:
+        raise RuntimeError("未安装 edge-tts，无法使用自然音色") from e
+    path = _neural_cache_path(text, voice, rate, volume)
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        return path
+    os.makedirs(_TTS_CACHE_DIR, exist_ok=True)
+    tmp = path + ".part"
+    communicate = edge_tts.Communicate(
+        text, voice, rate=_edge_rate(rate), volume=_edge_volume(volume))
+    asyncio.run(communicate.save(tmp))
+    if not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+        raise RuntimeError("自然语音合成结果为空")
+    os.replace(tmp, path)
+    return path
+
+
+def _play_media(path):
+    """用 Windows Media Player 同步播放 mp3；不可用时交给系统默认播放器。"""
+    safe = path.replace("'", "''")
+    states = ",".join(str(s) for s in _PLAY_STATES)
+    script = (
+        "$w=New-Object -ComObject WMPlayer.OCX;"
+        "$w.URL='%s';"
+        "for($i=0;$i -lt 100 -and $w.playState -ne 1;$i++){Start-Sleep -Milliseconds 100};"
+        "$w.controls.play();"
+        "for($i=0;$i -lt 900 -and ($w.playState -eq %s);$i++){Start-Sleep -Milliseconds 100};"
+        "$w.close()"
+        % (safe, " -or $w.playState -eq ".join(states.split(",")))
+    )
+    try:
+        _ps(script, timeout=100)
+    except Exception:
+        starter = getattr(os, "startfile", None)
+        if starter:
+            starter(path)
+
+
+def _sapi_voice_name(voice):
+    """选择的 SAPI 音色不存在时，退到已安装的中文音色，避免静默用错声音。"""
+    names = installed_voices()
+    if voice in names:
+        return voice
+    lowered = [n for n in names if "huihui" in n.lower() or "yaoyao" in n.lower()]
+    if lowered:
+        return lowered[0]
+    chinese = [n for n in names if "chinese" in n.lower() or "中文" in n]
+    return chinese[0] if chinese else (names[0] if names else voice)
+
+
+def _play_sapi(text, cfg):
+    voice = _sapi_voice_name(str(cfg["voice"])).replace("'", "''")
     safe = str(text).replace("'", "''")
     script = (
         "Add-Type -AssemblyName System.Speech;"
@@ -112,10 +220,40 @@ def _play(text):
         "$s.Rate=%d;$s.Volume=%d;$s.Speak('%s')"
         % (voice, cfg["rate"], cfg["volume"], safe)
     )
+    _ps(script)
+
+
+def _play_with_config(text, cfg):
+    voice = str(cfg["voice"])
+    if voice in NEURAL_IDS or voice.startswith("zh-"):
+        try:
+            path = _synthesize_neural(text, voice, cfg["rate"], cfg["volume"])
+            _play_media(path)
+            return
+        except Exception as e:
+            print(f"[tts] 自然语音不可用，回退系统语音: {e}", flush=True)
+    _play_sapi(text, cfg)
+
+
+def _play(text):
+    """按当前设置播报；保持单参数签名以兼容现有调用与自检脚本。"""
     try:
-        _ps(script)
+        _play_with_config(text, settings())
     except Exception as e:
         print(f"[tts] 播放失败: {e}", flush=True)
+
+
+def preview(text, voice=None, rate=None, volume=None):
+    """试听指定音色，不受训练播报开关和家长录音影响。"""
+    if not text or not str(text).strip():
+        return {"ok": False, "msg": "试听内容不能为空"}
+    cfg = settings()
+    for key, value in (("voice", voice), ("rate", rate), ("volume", volume)):
+        if value is not None and value != "":
+            cfg[key] = value
+    with _play_lock:
+        _play_with_config(str(text).strip(), cfg)
+    return {"ok": True, "voice": cfg["voice"]}
 
 
 def speak(text, key=None):

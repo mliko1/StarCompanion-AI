@@ -111,6 +111,7 @@ export default {
   voiceSettings: () => http.get('/api/voice/settings'),
   saveVoiceSettings: (payload) => http.post('/api/voice/settings', payload),
   voiceVoices: () => http.get('/api/voice/voices'),
+  previewVoice: (payload) => http.post('/api/voice/preview', payload),
   voiceRecordings: () => http.get('/api/voice/recordings'),
   uploadVoiceRecording: (key, blob) =>
     http.post(`/api/voice/recordings/${key}`, blob, { headers: { 'Content-Type': 'audio/wav' } }),

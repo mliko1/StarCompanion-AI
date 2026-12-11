@@ -13,3 +13,5 @@ sqlalchemy>=2.0
 pydantic>=2.0
 # 硬件交互盒（ESP32 串口控制器）
 pyserial>=3.5
+# 个性化语音：神经网络自然音色（离线/未安装时自动回退到 Windows SAPI）
+edge-tts>=6.1.19

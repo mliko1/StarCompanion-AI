@@ -84,6 +84,9 @@
                     :type="isCustomModel(c) ? 'success' : 'info'">
               {{ c }}{{ isCustomModel(c) ? ' · 家庭自定义' : '' }}
             </el-tag>
+            <el-button link type="primary" size="small" @click="refreshCustomModels(true)">
+              刷新家庭模型
+            </el-button>
           </div>
         </el-form-item>
         <el-form-item>
@@ -212,6 +215,16 @@ const containerCandidates = computed(() => {
 })
 function isCustomModel(name) { return customModels.value.includes(name) }
 
+async function refreshCustomModels(notify = false) {
+  try {
+    const c = await api.calibrationModels()
+    if (!disposed) customModels.value = (c.data.models || []).map(m => m.class_name)
+    if (notify && !disposed) ElMessage.success('家庭模型已刷新')
+  } catch {
+    if (notify && !disposed) ElMessage.warning('刷新家庭模型失败，请检查后端是否已启动')
+  }
+}
+
 const stateMap = { idle: '空闲', running: '训练中', paused: '已暂停', done: '已完成', aborted: '已结束' }
 const stateText = computed(() => stateMap[state.value] || state.value)
 const stateType = computed(() =>
@@ -270,13 +283,7 @@ async function loadBase() {
     if (!disposed) ElMessage.error('训练基础数据加载失败，请稍后重试')
   }
   // 家庭自定义模型列表（训练完成后自动作为放置目标候选）
-  if (disposed) return
-  try {
-    const c = await api.calibrationModels()
-    if (!disposed) customModels.value = (c.data.models || []).map(m => m.class_name)
-  } catch {
-    // 自定义模型不影响基础训练
-  }
+  if (!disposed) await refreshCustomModels()
 }
 
 async function refreshStatus() {
@@ -287,6 +294,8 @@ async function refreshStatus() {
     const prev = status.value ? status.value.state : null
     const data = r.data || {}
     status.value = data
+    // 校准完成后训练状态会带回最新模型列表，无需重新进入页面
+    if (Array.isArray(data.custom_models)) customModels.value = data.custom_models
     // 后端状态若带回 child_id，优先采用（多儿童切换时以实际训练会话为准）
     if (data.child_id != null && children.value.length) {
       const sid = normalizeChildId(data.child_id)
