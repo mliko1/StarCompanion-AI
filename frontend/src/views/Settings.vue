@@ -304,6 +304,7 @@ const voiceRows = [
   { key: 'retry', label: '再来一次', sample: '做得好，我们再来一次' },
   { key: 'uncertain', label: '需要复核', sample: '这次没看清楚，请家长核对一下哦' },
   { key: 'finish', label: '训练结束', sample: '今天的训练结束啦，真棒！' },
+  { key: 'hold', label: '保持鼓励', sample: '做对了，保持住！' },
 ]
 
 async function loadVoice() {

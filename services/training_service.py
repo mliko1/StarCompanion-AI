@@ -758,7 +758,7 @@ class TrainingService:
                     self.hold_start = now
                     # 命中即正向反馈：画面提示 + 一句鼓励（每次保持只播一次）
                     self.message = f"做对了！保持 {effective_hold:.1f} 秒"
-                    tts.speak("做对了，保持住")
+                    tts.speak("做对了，保持住", key="hold")
                 if now - self.hold_start >= effective_hold:
                     self._finish(completed=True)
                     return True
