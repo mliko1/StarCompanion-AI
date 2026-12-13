@@ -9,7 +9,7 @@
 
 import os
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -220,7 +220,7 @@ def create_child(req: ChildRequest, request: Request):
         return {"ok": True, "child": _child_to_dict(c)}
     except IntegrityError:
         db.rollback()
-        return {"ok": False, "msg": "昵称已被使用，请换一个"}
+        raise HTTPException(status_code=400, detail="该昵称已存在，请换一个昵称")
     finally:
         db.close()
 
@@ -236,7 +236,7 @@ def update_child(child_id: int, req: ChildRequest, request: Request = None):
         c = crud.update_child(child_id, values["nickname"], values["birth_year"],
                               values["gender"], values["notes"])
     except IntegrityError:
-        return {"ok": False, "msg": "昵称已被使用，请换一个"}
+        raise HTTPException(status_code=400, detail="该昵称已存在，请换一个昵称")
     if not c:
         return {"ok": False, "msg": "档案不存在"}
     return {"ok": True, "child": _child_to_dict(c)}
