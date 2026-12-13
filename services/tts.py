@@ -35,7 +35,7 @@ NEURAL_VOICES = (
     ("zh-CN-YunyangNeural", "云扬（自然男声）"),
 )
 NEURAL_IDS = {item[0] for item in NEURAL_VOICES}
-RESULT_KEYS = ("start", "next", "praise", "retry", "uncertain", "finish")
+RESULT_KEYS = ("start", "next", "praise", "retry", "uncertain", "finish", "hold")
 
 _PLAY_STATES = (3, 6)  # WMP 播放中 / 缓冲中
 _TTS_CACHE_DIR = os.path.join(ROOT, "data", "tts_cache")
