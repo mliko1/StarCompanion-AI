@@ -16,7 +16,12 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.oxml.ns import qn
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Pt
+
+from make_visuals import make_all
 
 ROOT = Path(__file__).resolve().parent
 PROJ = ROOT.parent.parent
@@ -26,7 +31,7 @@ ASSETS = ROOT / "assets"
 ASSETS.mkdir(parents=True, exist_ok=True)
 ICON = PROJ / "assets" / "app_icon.png"
 ICON_CIRCLE = ASSETS / "app_icon_circle.png"
-OUTPUT = ROOT / "星伴AI_项目介绍_重设计版.pptx"
+OUTPUT = ROOT / "星伴AI_项目介绍_竞赛版.pptx"
 TMP = ROOT / "_build_tmp.pptx"
 
 FONT = "Microsoft YaHei"
@@ -44,6 +49,14 @@ SHOT = {
     "reports": SHOTS / "reports.png",
     "review": SHOTS / "review.png",
 }
+VIZ = ASSETS / "viz"
+
+
+def asset(key):
+    """'viz:xxx' 取科技可视化成果图，其余取项目真实界面截图。"""
+    if str(key).startswith("viz:"):
+        return VIZ / f"viz_{key[4:]}.png"
+    return SHOT[key]
 
 
 # ---------------------------------------------------------------- 素材准备
@@ -95,6 +108,20 @@ def crop_ratio(src, ratio, name, focus=0.32):
         top = max(0, min(h - nh, top))
         im = im.crop((0, top, w, top + nh))
     im.save(out)
+    return out
+
+
+def fit_contain(src, ratio, name):
+    """可视化图表完整等比放入目标框，四周补深蓝底，不裁切信息、不拉伸变形。"""
+    out = ASSETS / name
+    im = Image.open(src).convert("RGB")
+    w, h = im.size
+    tw, th = 1400, max(1, int(1400 / ratio))
+    canvas = Image.new("RGB", (tw, th), (8, 27, 51))
+    s = min(tw / w, th / h)
+    nw, nh = int(w * s), int(h * s)
+    canvas.paste(im.resize((nw, nh)), ((tw - nw) // 2, (th - nh) // 2))
+    canvas.save(out)
     return out
 
 
@@ -170,15 +197,15 @@ def delete_shape(shape):
     el.getparent().remove(el)
 
 
-def set_pic(slide, shape, img_path, keep_ratio=True):
+def set_pic(slide, shape, img_path, keep_ratio=True, mode="crop"):
     """原位替换图片源，保持形状层级、位置、尺寸与图形效果。"""
-    from pptx.oxml.ns import qn
     blip_fill = shape._element.blipFill
     blip = blip_fill.blip
     src = img_path
     if keep_ratio:
-        src = crop_ratio(img_path, shape.width / shape.height,
-                         f"_fit_{img_path.stem}_{int(shape.width / shape.height * 100)}.png")
+        fitter = fit_contain if mode == "contain" else crop_ratio
+        src = fitter(img_path, shape.width / shape.height,
+                     f"_fit_{mode}_{img_path.stem}_{int(shape.width / shape.height * 100)}.png")
     part, rid = slide.part.get_or_add_image_part(str(src))
     blip.set(qn("r:embed"), rid)
     # 移除艺术效果层（引用旧图）与裁剪，避免旧图残留或新图被裁坏
@@ -193,17 +220,18 @@ def set_pic(slide, shape, img_path, keep_ratio=True):
 
 # ---------------------------------------------------------------- 页内容映射
 # 顶部标题条：多数内容页 shape 12 = 大标题，shape 11/13 等 = 栏目名
+# 按竞赛答辩叙事线组织：背景 → 方案 → 核心技术 → 实践验证 → 创新与成果
 HEADERS = {
-    4: "系统总览：从动作到行为",
-    5: "核心功能：家庭训练闭环",
-    6: "核心功能：六大能力模块",
-    7: "识别精度增强技术",
-    8: "个体化适应：一人一档",
-    9: "可量化的工程规模",
-    11: "系统真实界面",
-    12: "家庭校准：认识自家物品",
-    13: "技术亮点 × 创新优势",
-    14: "创新优势",
+    4: "技术方案：系统架构",
+    5: "项目定位：训练闭环",
+    6: "技术方案：分层感知",
+    7: "核心技术：精度增强",
+    8: "核心技术：一人一档",
+    9: "实践验证：工程规模",
+    11: "实践验证：真实界面",
+    12: "核心技术：家庭校准",
+    13: "创新点：感知到决策",
+    14: "成果与应用价值",
 }
 
 # 各页「大标题 / 左上角栏目名」的形状索引（模板不同页索引不一致）
@@ -234,11 +262,11 @@ TEXT = {
         14: "星伴AI", 15: "项目团队：", 18: "2026", 19: "项目版本：",
     },
     2: {
-        5: "项目定位", 6: "核心功能", 7: "技术亮点",
-        8: "创新优势", 9: "系统实测", 10: "应用价值",
+        5: "项目背景", 6: "技术方案", 7: "核心技术",
+        8: "实践验证", 9: "团队介绍", 10: "未来规划",
         13: "Contents",
     },
-    3: {2: "项目定位与核心功能"},
+    3: {2: "研究背景与技术方案"},
     4: {
         16: "本地运行", 18: "01", 19: "摄像头采集，算法与数据留在本机。",
         28: "姿态感知", 30: "02", 31: "33 点姿态 + 21 点手部关键点。",
@@ -287,7 +315,7 @@ TEXT = {
         48: "验证层", 49: "29/29 鉴权\n10 轮演示",
         "50.1": "基线", "50.2": "当前",
     },
-    10: {2: "技术亮点与创新优势"},
+    10: {2: "实践验证与创新优势"},
     11: {
         14: "网页端、训练大屏、专业报告，真实运行界面。",
         "15.0": "首页仪表盘", "16.0": "训练操作",
@@ -335,15 +363,19 @@ TEXT = {
     },
 }
 
-# 需要替换为项目截图的图片：页 -> {路径: 截图键}
+# 图片替换：页 -> {形状路径: 素材键}；'viz:' 为科技可视化成果图，其余为真实界面截图
 PICS = {
-    5: {15: "dashboard", 16: "training", 17: "calibration", 25: "review"},
-    7: {46: "dashboard", 47: "training", 48: "calibration", 49: "reports", 52: "review"},
-    8: {25: "dashboard", 26: "training", 27: "calibration"},
-    11: {"20.0": "dashboard", "21.0": "training", "22.0": "training",
-         "23.0": "calibration", "24.0": "report", 28: "reports"},
-    12: {27: "dashboard", 28: "training", 29: "calibration", 30: "reports", 31: "dashboard"},
-    14: {13: "calibration"},
+    4: {23: "viz:network"},
+    5: {15: "viz:flow", 16: "dashboard", 17: "viz:pose", 25: "viz:enhance"},
+    7: {46: "viz:metrics", 47: "viz:threshold", 48: "viz:fsm",
+        49: "viz:radar", 52: "viz:enhance"},
+    8: {25: "viz:calibration", 26: "viz:schema", 27: "viz:report"},
+    11: {"20.0": "dashboard", "21.0": "training", "22.0": "viz:schema",
+         "23.0": "viz:flow", "24.0": "viz:report", 26: "viz:network",
+         27: "viz:fsm", 28: "report"},
+    12: {27: "viz:calibration", 28: "training", 29: "viz:metrics",
+         30: "viz:threshold", 31: "viz:flow"},
+    14: {13: "viz:radar"},
 }
 
 # 需要替换为项目图标（清除水印/人物占位）：页 -> 路径列表
@@ -351,8 +383,8 @@ ICON_PICS = {
     1: ["3.0"],
     15: ["3.0"],
 }
-# 版权页大 logo 换成项目横幅
-BANNER_PICS = {16: [4]}
+# 原版权页大 logo 已改作未来规划时间轴（见 setup_plan）
+BANNER_PICS = {}
 
 # 需要删除的水印形状：页 -> 路径列表
 DELETE = {
@@ -375,7 +407,101 @@ CHART_VALUES = {
 }
 
 
+# ---------------------------------------------------------------- 页面增删与重排
+def duplicate_slide(prs, src):
+    """复制一页，保留模板母版、背景图与全部关系（图片/图表/超链接）。"""
+    dst = prs.slides.add_slide(src.slide_layout)
+    for shp in list(dst.shapes):
+        shp._element.getparent().remove(shp._element)
+    for shp in src.shapes:
+        dst.shapes._spTree.append(deepcopy(shp._element))
+    for rel in src.part.rels.values():
+        if rel.reltype in (RT.SLIDE_LAYOUT, RT.NOTES_SLIDE):
+            continue
+        rid = dst.part.relate_to(rel._target, rel.reltype, rel.is_external)
+        if rid == rel.rId:
+            continue
+        for el in dst.part._element.iter():
+            for attr in (qn("r:embed"), qn("r:id"), qn("r:link")):
+                if el.get(attr) == rel.rId:
+                    el.set(attr, rid)
+    return dst
+
+
+def set_order(prs, ordered):
+    lst = prs.slides._sldIdLst
+    by_id = {int(e.get("id")): e for e in lst}
+    ids = [s.slide_id for s in ordered]  # 必须在移除 sldId 前取值
+    for e in list(lst):
+        lst.remove(e)
+    for i in ids:
+        lst.append(by_id[i])
+
+
+def blank_texts(slide):
+    for shp in slide.shapes:
+        if shp.has_text_frame:
+            keep_text(shp, "")
+
+
+def place(shape, left, top, width, height):
+    shape.left, shape.top = int(left * 914400), int(top * 914400)
+    shape.width, shape.height = int(width * 914400), int(height * 914400)
+
+
+def setup_member(slide, title, viz_name):
+    """成员介绍预留页：清空名单区，保留模板版式与页眉，名单待用户提供。"""
+    blank_texts(slide)
+    # 移除模板弧线光带与节点装饰，避免遮挡预留成员卡片
+    for i in sorted([14, 15] + list(range(22, 35)), reverse=True):
+        delete_shape(slide.shapes[i])
+    pic = get_shape(slide, 13)
+    place(pic, 2.7, 0.85, 7.9, 6.2)
+    set_pic(slide, pic, VIZ / f"viz_{viz_name}.png", mode="contain")
+    set_text(get_shape(slide, 11), title)
+    set_text(get_shape(slide, 12), "星伴AI")
+
+
+def setup_plan(slide):
+    """模板遗留的白底资料/版权页 → 竞赛式「下一步计划」页。"""
+    fill = slide.background.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor(8, 27, 51)
+    # 旧的白底资料框最后删除，避免形状索引偏移；换成清晰醒目的金色结语
+    tb = slide.shapes.add_textbox(int(1.6 * 914400), int(6.40 * 914400),
+                                 int(10.1 * 914400), int(0.7 * 914400))
+    run = tb.text_frame.paragraphs[0].add_run()
+    run.text = "始终坚持：AI 仅作辅助参考，人工复核与全流程可追溯不可省略"
+    run.font.size = Pt(18)
+    run.font.name = FONT
+    run.font.color.rgb = RGBColor.from_string(GOLD)
+    # 时间轴铺满上半区，蓝条与其文字整体下移，避免互相遮挡
+    bar = get_shape(slide, 1)
+    place(bar, 0, 4.85, 13.33, 1.35)
+    for idx, text in ((2, "近期计划\n需求复核、回归测试与家庭校准稳定性"),
+                      (3, "长期路径\n多家庭长期运行与可复制的辅助训练方案")):
+        s = get_shape(slide, idx)
+        place(s, s.left / 914400, 4.92, s.width / 914400, 1.2)
+        set_text(s, text, size=20, color="E8F2FF")
+    pic = get_shape(slide, 4)
+    place(pic, 1.6, 0.35, 10.1, 4.35)
+    set_pic(slide, pic, VIZ / "viz_timeline.png", mode="contain")
+    delete_shape(get_shape(slide, 0))
+
+
+def extend_deck(prs):
+    """新增两页成员介绍预留页，改造规划页，重排为竞赛答辩顺序。"""
+    orig = list(prs.slides)
+    a = duplicate_slide(prs, orig[13])
+    b = duplicate_slide(prs, orig[13])
+    setup_member(a, "团队成员", "member_slot")
+    setup_member(b, "团队分工与成果", "network")
+    setup_plan(orig[15])
+    set_order(prs, orig[:14] + [a, b, orig[15], orig[14]])
+
+
 def build():
+    make_all()
     make_icon_circle()
     prs = Presentation(str(TPL))
     slides = list(prs.slides)
@@ -409,7 +535,8 @@ def build():
         slide = slides[page - 1]
         for path, key in mapping.items():
             try:
-                set_pic(slide, get_shape(slide, path), SHOT[key])
+                set_pic(slide, get_shape(slide, path), asset(key),
+                        mode="contain" if str(key).startswith("viz:") else "crop")
             except (IndexError, AttributeError, ValueError) as e:
                 print(f"[warn] pic s{page} {path}: {e}")
     for page, paths in ICON_PICS.items():
@@ -453,6 +580,7 @@ def build():
                         from pptx.dml.color import RGBColor
                         run.font.color.rgb = RGBColor.from_string(opt["color"])
 
+    extend_deck(prs)
     prs.save(str(TMP))
     postprocess()
     print("OUTPUT", OUTPUT)
