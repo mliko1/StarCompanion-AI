@@ -20,6 +20,7 @@ os.environ["XINGBAN_SEED_DEMO"] = "0"
 from database import models  # noqa: E402
 from database.db import Base, DB_PATH, engine  # noqa: E402
 from sqlalchemy import text  # noqa: E402
+from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 
 def test_pragmas_enabled():
@@ -69,6 +70,25 @@ def test_sql_views_queryable():
             assert c.execute(f"SELECT count(*) FROM {name}").fetchone()[0] >= 0
     finally:
         c.close()
+
+
+def test_child_nickname_unique_per_owner():
+    """昵称只在同一账号内唯一：不同账号可同名，同账号重复要报错。"""
+    from database.db import SessionLocal
+    db = SessionLocal()
+    try:
+        for nick, owner in (("同名宝宝", "owner_a"), ("同名宝宝", "owner_b")):
+            db.add(models.ChildInfo(nickname=nick, owner_username=owner))
+        db.commit()
+
+        db.add(models.ChildInfo(nickname="同名宝宝", owner_username="owner_a"))
+        try:
+            db.commit()
+            raise AssertionError("同一账号重复昵称未被唯一约束拦截")
+        except IntegrityError:
+            db.rollback()
+    finally:
+        db.close()
 
 
 def test_dashboard_stats_matches_sql_aggregation():

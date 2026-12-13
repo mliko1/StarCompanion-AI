@@ -9,8 +9,10 @@
 
 import datetime
 import os
+import sqlite3
 
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -85,14 +87,80 @@ def _ensure_indexes():
     with engine.begin() as conn:
         cols = {r[1] for r in conn.execute(text("PRAGMA table_info(child_profile)"))}
         if "owner_username" not in cols:
-            conn.execute(text("ALTER TABLE child_profile "
-                              "ADD COLUMN owner_username VARCHAR(64)"))
+            _add_column(conn, "ALTER TABLE child_profile "
+                              "ADD COLUMN owner_username VARCHAR(64)")
         sess_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(training_session)"))}
         if "video_path" not in sess_cols:
-            conn.execute(text("ALTER TABLE training_session "
-                              "ADD COLUMN video_path VARCHAR(255)"))
+            _add_column(conn, "ALTER TABLE training_session "
+                              "ADD COLUMN video_path VARCHAR(255)")
         for ddl in INDEX_DDL:
             conn.execute(text(ddl))
+
+
+def _add_column(conn, ddl):
+    """并发启动时另一个进程可能已经加过该列，忽略重复列错误。"""
+    try:
+        conn.execute(text(ddl))
+    except OperationalError as e:
+        if "duplicate column name" not in str(e).lower():
+            raise
+
+
+def _ensure_child_nickname_per_owner():
+    """旧库的 child_profile.nickname 是「全库唯一」，多账号会互相冲突。
+
+    SQLite 的行内 UNIQUE 约束会生成无法删除的自动索引，只能重建表：
+    先把数据复制到新表，再用 (owner_username, nickname) 唯一索引替换，
+    这样两个家庭可以各自拥有同名昵称的儿童档案。
+    """
+    with engine.connect() as conn:
+        global_unique = False
+        for row in conn.exec_driver_sql("PRAGMA index_list(child_profile)"):
+            name, unique = row[1], row[2]
+            if not unique:
+                continue
+            cols = [r[2] for r in conn.exec_driver_sql(
+                f"PRAGMA index_info('{name}')")]
+            if cols == ["nickname"]:
+                global_unique = True
+                break
+    if not global_unique:
+        return
+
+    raw = sqlite3.connect(DB_PATH)
+    try:
+        raw.execute("PRAGMA busy_timeout=5000")
+        raw.execute("PRAGMA foreign_keys=OFF")
+        raw.execute("PRAGMA legacy_alter_table=ON")
+        raw.executescript(
+            "BEGIN IMMEDIATE;"
+            "CREATE TABLE child_profile_new ("
+            "  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,"
+            "  owner_username VARCHAR(64),"
+            "  nickname VARCHAR(64) NOT NULL,"
+            "  birth_year INTEGER,"
+            "  gender VARCHAR(8),"
+            "  notes TEXT,"
+            "  created_at DATETIME"
+            ");"
+            "INSERT INTO child_profile_new "
+            "  (id, owner_username, nickname, birth_year, gender, notes, created_at) "
+            "  SELECT id, owner_username, nickname, birth_year, gender, notes, created_at "
+            "  FROM child_profile;"
+            "DROP TABLE child_profile;"
+            "ALTER TABLE child_profile_new RENAME TO child_profile;"
+            "CREATE INDEX IF NOT EXISTS ix_child_owner "
+            "  ON child_profile(owner_username);"
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_child_owner_nickname "
+            "  ON child_profile(owner_username, nickname);"
+            "COMMIT;"
+        )
+        print("[migrate] child_profile.nickname 唯一范围已改为按账号")
+    except Exception:
+        raw.rollback()
+        raise
+    finally:
+        raw.close()
 
 
 def get_db():
@@ -105,12 +173,19 @@ def get_db():
 
 
 def init_db():
-    """建表（只创建不存在的表），清理僵尸会话，随后写入种子数据。"""
+    """建表（只创建不存在的表），迁移旧库，清理僵尸会话，随后写入种子数据。"""
     from database import models  # noqa: F401  确保所有模型已注册到 Base
     from database import seed     # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    try:
+        Base.metadata.create_all(bind=engine)
+    except OperationalError as e:
+        # 两个进程同时首次启动时，另一个进程可能刚好建完同名的表
+        if "already exists" not in str(e).lower():
+            raise
     _ensure_indexes()
+    _ensure_child_nickname_per_owner()
     # 演示库/显式开启时才写演示儿童与 demo 账号；正式库默认不写演示儿童。
     include_demo = os.environ.get("XINGBAN_SEED_DEMO") == "1" or \
         os.path.basename(DB_PATH) in ("xingban_demo.db", "xingban_test.db")

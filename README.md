@@ -93,6 +93,26 @@
 
 这些技术与基础模型的关系：`YOLO/自定义 YOLO` 负责“看见物品”，`MediaPipe Pose/HandLandmarker` 负责“看见人和手”，上表中的规则、跟踪、时序、置信度与个体化机制负责“判断动作是否真的完成”。
 
+### 识别精度迭代（家庭场景数据闭环）
+
+1. **先看诊断日志**：动作未命中时写入 `logs/recognition_diagnostics.csv`
+   （帧号、目标动作、未满足条件、各关键点 visibility、加权置信度与阈值），
+   用真实数据判断是“可见度不足”还是“幅度/角度阈值过严”，再调
+   `data/actions.json` 的阈值与 `min_visibility`（默认 0.2，举左/右/双手 0.35）。
+2. **儿童档参数**：`amplitude_scale` 默认 0.85 首次训练即生效；
+   可用环境变量 `XINGBAN_DEFAULT_AMPLITUDE_SCALE` 按场景覆盖（1.0 = 标准判定）。
+3. **姿态样本采集/标定**：`python scripts/collect_pose_dataset.py`、
+   `python vision/collect_calibration.py`。
+4. **自定义物品（YOLO）**：网页「校准」页自动采集并训练，或
+   `python vision/collect_dataset.py` → `python vision/label_dataset.py` →
+   `python vision/train_custom_yolo.py --name 物品名`。
+5. **量化评估**：`python tests/evaluate_recognition.py`、
+   `python tests/eval_action_engine.py`，对比调整前后的误拒/误检。
+6. **更高精度姿态模型**：可替换 `vision/models/pose_landmarker_full.task`
+   （保持文件名不变），或在 `vision/` 下接入其他姿态模型，并用上述脚本回归。
+
+> 家庭实拍与标注数据只保存在本机 `data/`（已 gitignore），不上传第三方。
+
 ## 界面说明
 
 系统运行时以网页界面为准：首页看统计与当前训练状态，训练页看摄像头与识别过程，
@@ -436,6 +456,21 @@ PDI（提示依赖指数）= Σpᵢ / (4N)，独立完成率 = 独立完成任�
 
 ## 更新日志
 
+- **v3.20**（2026-12）：数据隔离收口、语音串行与识别精度增强
+  - **注册/数据库**：儿童昵称唯一范围改为「同一账号内唯一」，旧库启动自动重建迁移且不丢数据；
+    账号并发注册同名由唯一约束兜底返回友好提示，不再 500；数据库目录缺失自动创建，
+    初始化/种子数据并发安全；
+  - **数据隔离**：统一 `ownership.visible_child_ids()`，`child_id` 缺省时
+    `dashboard`/`history`/`latest_session`/`sessions`/`/api/plan`/个体化档案只统计
+    「本人 + 历史 NULL」儿童，未登录返回空集合；儿童列表也不再回退全量；
+    默认儿童归属 `demo`，不再落入 NULL 全可见分支；
+  - **语音**：单常驻线程 + FIFO 队列严格串行，`_play()` 阻塞到说完，
+    队列内重复与 2 秒内重复指令跳过；关闭语音/结束训练时清空队列并终止当前
+    PowerShell 播放进程，避免残留与叠音；
+  - **识别精度**：动作级 `min_visibility` 0.2/0.35，低可见关键点改为加权降置信度
+    而非直接拒绝；儿童档 `amplitude_scale` 默认 0.85；`hold_sec` 默认 1.2s、
+    miss 容差 0.8s、稳定确认支持 2 帧强命中平滑；命中即语音/文字鼓励；
+    未命中写入 `logs/recognition_diagnostics.csv` 便于持续量化调阈值。
 - **v3.18**（2026-12）：移除桌面端，提示方式收敛为语音
   - 删除 `desktop/` 儿童训练端、`POST /api/app/launch-desktop`、首页入口与专用桌面令牌；
     演示流程自检改用演示账号登录，移除 PySide6 依赖；

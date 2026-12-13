@@ -18,7 +18,7 @@ from database import models
 from database.db import SessionLocal
 
 
-def build_plan(child_id=None, limit=5):
+def build_plan(child_id=None, limit=5, allowed_child_ids=None):
     db = SessionLocal()
     try:
         # 1. 所有动作类任务
@@ -32,6 +32,12 @@ def build_plan(child_id=None, limit=5):
                      .label("done")).filter(S.task_id.isnot(None))
         if child_id is not None:
             q = q.filter(S.child_id == child_id)
+        elif allowed_child_ids is not None:
+            ids = list(allowed_child_ids)
+            if not ids:
+                q = q.filter(S.id.is_(None))
+            else:
+                q = q.filter(S.child_id.in_(ids))
         stats = {tid: {"tries": int(tries), "done": int(done or 0)}
                  for tid, tries, done in q.group_by(S.task_id).all()}
 

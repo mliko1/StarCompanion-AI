@@ -1,5 +1,5 @@
 {
-  "_说明": "星伴AI 动作库（声明式规则，共 100 个动作）。加动作=加一条 JSON，不改代码。特征：dy(高低)/dx(左右)/dist(距离)/ratio(距离比)/angle(角度)/dy_ratio(肩宽归一化高低比)/vis(可见性)。点引用：整数索引、mid:i:j、hc:L/hc:R、chest、belly。字段：rules(条件组，组内AND组间OR)、excludes(命中压制)、priority(优先级)、base(静止姿态)、min_visibility(动作级置信度门控，默认0.3)。",
+  "_说明": "星伴AI 动作库（声明式规则，共 100 个动作）。加动作=加一条 JSON，不改代码。特征：dy(高低)/dx(左右)/dist(距离)/ratio(距离比)/angle(角度)/dy_ratio(肩宽归一化高低比)/vis(可见性)。点引用：整数索引、mid:i:j、hc:L/hc:R、chest、belly。字段：rules(条件组，组内AND组间OR)、excludes(命中压制)、priority(优先级)、base(静止姿态)、min_visibility(动作级置信度门控，默认0.2)。",
   "actions": [
     {
       "id": "raise_right",
@@ -148,7 +148,8 @@
             "val": -0.12
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "wave_right",
@@ -182,7 +183,8 @@
       "priority": 10,
       "excludes": [
         "raise_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "wave_left",
@@ -216,7 +218,8 @@
       "priority": 10,
       "excludes": [
         "raise_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "cross_arms",
@@ -246,7 +249,8 @@
         "touch_elbow_left",
         "touch_elbow_right",
         "hands_pray"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hands_on_hips",
@@ -290,7 +294,8 @@
         "hand_on_hip_right",
         "touch_hip_left",
         "touch_hip_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hands_on_head",
@@ -357,7 +362,8 @@
         "touch_mouth_right",
         "touch_ear_left",
         "touch_ear_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "stretch_chest",
@@ -403,7 +409,8 @@
             "val": 0.08
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "nod_down",
@@ -426,7 +433,8 @@
             "val": -0.15
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "head_up",
@@ -442,7 +450,8 @@
             "val": -0.25
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "head_tilt_left",
@@ -458,7 +467,8 @@
             "val": 0.03
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "head_tilt_right",
@@ -474,7 +484,8 @@
             "val": -0.03
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "squat",
@@ -502,7 +513,8 @@
         "arm_forward_left",
         "arm_forward_right",
         "raise_both_forward"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "stand_up",
@@ -533,7 +545,8 @@
           }
         ]
       ],
-      "base": true
+      "base": true,
+      "min_visibility": 0.2
     },
     {
       "id": "lift_left_leg",
@@ -559,7 +572,8 @@
       ],
       "excludes": [
         "kick_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "lift_right_leg",
@@ -585,7 +599,8 @@
       ],
       "excludes": [
         "kick_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "bend_forward",
@@ -608,7 +623,8 @@
         "raise_both_forward",
         "arm_forward_left",
         "arm_forward_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_head",
@@ -668,7 +684,8 @@
       "excludes": [
         "raise_right",
         "raise_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_shoulder",
@@ -727,7 +744,8 @@
       "excludes": [
         "touch_neck_right",
         "hand_on_chest_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_knee",
@@ -780,7 +798,8 @@
             "val": 0.1
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_belly",
@@ -839,7 +858,8 @@
       "excludes": [
         "touch_elbow_right",
         "hand_on_chest_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "t_pose",
@@ -898,7 +918,8 @@
         "arm_side_left",
         "arm_side_right",
         "stretch_chest"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "y_pose",
@@ -944,7 +965,8 @@
         "arm_diag_up_left",
         "arm_diag_up_right",
         "wave_both"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_side_right",
@@ -979,7 +1001,8 @@
       "excludes": [
         "raise_right",
         "wave_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_forward_right",
@@ -1028,7 +1051,8 @@
       "priority": 10,
       "excludes": [
         "raise_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "salute_right",
@@ -1074,7 +1098,8 @@
         "touch_forehead_right",
         "touch_ear_right",
         "touch_nose_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hand_on_chest_right",
@@ -1117,7 +1142,8 @@
       "excludes": [
         "touch_chest_left",
         "touch_chest_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hand_on_hip_right",
@@ -1145,7 +1171,8 @@
       "excludes": [
         "touch_hip_left",
         "touch_hip_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "elbow_out_right",
@@ -1182,7 +1209,8 @@
             "val": 0.02
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_diag_up_right",
@@ -1210,7 +1238,8 @@
       "excludes": [
         "raise_right",
         "wave_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_half_right",
@@ -1259,7 +1288,8 @@
       "priority": 10,
       "excludes": [
         "raise_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_side_left",
@@ -1294,7 +1324,8 @@
       "excludes": [
         "raise_left",
         "wave_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_forward_left",
@@ -1343,7 +1374,8 @@
       "priority": 10,
       "excludes": [
         "raise_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "salute_left",
@@ -1387,7 +1419,8 @@
         "touch_head",
         "touch_forehead_left",
         "touch_forehead_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hand_on_chest_left",
@@ -1430,7 +1463,8 @@
       "excludes": [
         "touch_chest_left",
         "touch_chest_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hand_on_hip_left",
@@ -1458,7 +1492,8 @@
       "excludes": [
         "touch_hip_left",
         "touch_hip_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "elbow_out_left",
@@ -1495,7 +1530,8 @@
             "val": 0.02
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_diag_up_left",
@@ -1523,7 +1559,8 @@
       "excludes": [
         "raise_left",
         "wave_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arm_half_left",
@@ -1572,7 +1609,8 @@
       "priority": 10,
       "excludes": [
         "raise_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hug_self",
@@ -1630,7 +1668,8 @@
       "excludes": [
         "touch_shoulder",
         "cross_arms"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hands_pray",
@@ -1680,7 +1719,8 @@
       "priority": 10,
       "excludes": [
         "clap"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "hands_behind",
@@ -1715,7 +1755,8 @@
       "excludes": [
         "cross_arms",
         "touch_belly"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "shrug",
@@ -1752,7 +1793,8 @@
             "val": 0.2
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "arms_down",
@@ -1776,7 +1818,8 @@
           }
         ]
       ],
-      "base": true
+      "base": true,
+      "min_visibility": 0.2
     },
     {
       "id": "wave_both",
@@ -1820,7 +1863,8 @@
         "raise_right",
         "wave_left",
         "wave_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "clap_overhead",
@@ -1858,7 +1902,8 @@
         "clap",
         "both_hands_up",
         "hands_on_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "raise_both_forward",
@@ -1930,7 +1975,8 @@
             "val": -0.1
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "look_left",
@@ -1946,7 +1992,8 @@
             "val": 0.08
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "look_right",
@@ -1962,7 +2009,8 @@
             "val": -0.08
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "head_deep_tilt_left",
@@ -1989,7 +2037,8 @@
       "priority": 10,
       "excludes": [
         "head_tilt_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "head_deep_tilt_right",
@@ -2016,7 +2065,8 @@
       "priority": 10,
       "excludes": [
         "head_tilt_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "lean_left",
@@ -2032,7 +2082,8 @@
             "val": 0.14
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "lean_right",
@@ -2048,7 +2099,8 @@
             "val": -0.14
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "twist_left",
@@ -2071,7 +2123,8 @@
             "val": 0.14
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "twist_right",
@@ -2094,7 +2147,8 @@
             "val": 0.06
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "deep_squat",
@@ -2132,7 +2186,8 @@
         "arm_forward_right",
         "raise_both_forward",
         "head_up"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "sit_floor",
@@ -2168,7 +2223,8 @@
         "squat",
         "deep_squat",
         "stand_up"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "kick_right",
@@ -2198,7 +2254,8 @@
             "val": -0.1
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "side_raise_right_leg",
@@ -2221,7 +2278,8 @@
             "val": -0.1
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "heel_butt_right",
@@ -2251,7 +2309,8 @@
             "val": 0.02
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "lunge_right",
@@ -2281,7 +2340,8 @@
             "val": 0.05
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "one_leg_right",
@@ -2305,7 +2365,8 @@
           }
         ]
       ],
-      "excludes": []
+      "excludes": [],
+      "min_visibility": 0.2
     },
     {
       "id": "kick_left",
@@ -2335,7 +2396,8 @@
             "val": -0.1
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "side_raise_left_leg",
@@ -2358,7 +2420,8 @@
             "val": 0.1
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "heel_butt_left",
@@ -2388,7 +2451,8 @@
             "val": 0.02
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "lunge_left",
@@ -2418,7 +2482,8 @@
             "val": 0.05
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "one_leg_left",
@@ -2445,7 +2510,8 @@
       "excludes": [
         "heel_butt_left",
         "sit_floor"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "tip_toe",
@@ -2468,7 +2534,8 @@
             "val": -0.06
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "legs_cross",
@@ -2491,7 +2558,8 @@
             "val": 0.07
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "wide_stance",
@@ -2514,7 +2582,8 @@
             "val": -0.12
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "kneel_left",
@@ -2544,7 +2613,8 @@
             "val": 0.15
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "kneel_right",
@@ -2574,7 +2644,8 @@
             "val": 0.15
           }
         ]
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_nose_left",
@@ -2616,7 +2687,8 @@
       "priority": 30,
       "excludes": [
         "touch_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_forehead_left",
@@ -2658,7 +2730,8 @@
       "priority": 30,
       "excludes": [
         "touch_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_mouth_left",
@@ -2700,7 +2773,8 @@
       "priority": 30,
       "excludes": [
         "touch_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_ear_left",
@@ -2742,7 +2816,8 @@
       "priority": 30,
       "excludes": [
         "touch_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_hip_left",
@@ -2766,7 +2841,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_shin_left",
@@ -2797,7 +2873,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_ankle_left",
@@ -2828,7 +2905,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_toe_left",
@@ -2859,7 +2937,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_elbow_left",
@@ -2894,7 +2973,8 @@
       "priority": 30,
       "excludes": [
         "touch_shoulder"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_nose_right",
@@ -2939,7 +3019,8 @@
         "touch_mouth_right",
         "touch_forehead_right",
         "touch_ear_right"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_forehead_right",
@@ -2981,7 +3062,8 @@
       "priority": 30,
       "excludes": [
         "touch_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_mouth_right",
@@ -3023,7 +3105,8 @@
       "priority": 30,
       "excludes": [
         "touch_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_ear_right",
@@ -3065,7 +3148,8 @@
       "priority": 30,
       "excludes": [
         "touch_head"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_hip_right",
@@ -3089,7 +3173,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_shin_right",
@@ -3120,7 +3205,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_ankle_right",
@@ -3151,7 +3237,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_toe_right",
@@ -3182,7 +3269,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_elbow_right",
@@ -3217,7 +3305,8 @@
       "priority": 30,
       "excludes": [
         "touch_shoulder"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "touch_neck_left",
@@ -3256,7 +3345,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "touch_neck_right",
@@ -3295,7 +3385,8 @@
           }
         ]
       ],
-      "priority": 30
+      "priority": 30,
+      "min_visibility": 0.2
     },
     {
       "id": "raise_right_lift_left",
@@ -3323,7 +3414,8 @@
       "excludes": [
         "raise_right",
         "lift_left_leg"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "raise_left_lift_right",
@@ -3351,7 +3443,8 @@
       "excludes": [
         "raise_left",
         "lift_right_leg"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "raise_right_lift_right",
@@ -3379,7 +3472,8 @@
       "excludes": [
         "raise_right",
         "lift_right_leg"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "raise_left_lift_left",
@@ -3407,7 +3501,8 @@
       "excludes": [
         "raise_left",
         "lift_left_leg"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "t_pose_one_leg",
@@ -3470,7 +3565,8 @@
       "excludes": [
         "t_pose",
         "one_leg_left"
-      ]
+      ],
+      "min_visibility": 0.2
     },
     {
       "id": "y_pose_one_leg",
@@ -3519,7 +3615,8 @@
       "excludes": [
         "y_pose",
         "one_leg_right"
-      ]
+      ],
+      "min_visibility": 0.2
     }
   ]
 }

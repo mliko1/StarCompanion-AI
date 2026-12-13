@@ -11,8 +11,10 @@ import asyncio
 import hashlib
 import json
 import os
+import queue
 import subprocess
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOICE_DIR = os.path.join(ROOT, "data", "voice")
@@ -41,15 +43,53 @@ _SAPI_VOICES = None
 _play_lock = threading.Lock()
 _enabled = False
 
+# 串行播报：单常驻工作线程 + FIFO 队列，保证「按调用顺序、绝不并发」。
+_DEDUP_WINDOW_SEC = 2.0
+_queue = queue.Queue()
+_pending = {}
+_pending_lock = threading.Lock()
+_last_text = None
+_last_at = 0.0
+_worker = None
+_worker_lock = threading.Lock()
+
+_current_proc = None
+_current_lock = threading.Lock()
+
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _ps(script, timeout=15):
-    """执行一段 PowerShell 并返回 stdout（静默窗口）。"""
-    return subprocess.run(
+    """执行一段 PowerShell 并返回 stdout；记录当前进程以便中断时终止。"""
+    global _current_proc
+    proc = subprocess.Popen(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True, timeout=timeout,
-        creationflags=_CREATE_NO_WINDOW).stdout.decode("utf-8", "ignore")
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        creationflags=_CREATE_NO_WINDOW)
+    with _current_lock:
+        _current_proc = proc
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return out.decode("utf-8", "ignore")
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return ""
+    finally:
+        with _current_lock:
+            if _current_proc is proc:
+                _current_proc = None
+
+
+def stop_current():
+    """中断正在播放的语音进程（训练结束/关闭语音时调用）。"""
+    with _current_lock:
+        proc = _current_proc
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 def settings():
@@ -117,9 +157,12 @@ def available_voices():
 
 
 def set_enabled(flag):
-    """训练启动时由前端显式传入；False 时所有语音播报直接跳过。"""
+    """训练启动时由前端显式传入；False 时立即停止播报并清空待播队列。"""
     global _enabled
     _enabled = bool(flag)
+    if not _enabled:
+        _clear_queue()
+        stop_current()
 
 
 def is_enabled():
@@ -256,20 +299,74 @@ def preview(text, voice=None, rate=None, volume=None):
     return {"ok": True, "voice": cfg["voice"]}
 
 
+def _clear_queue():
+    with _pending_lock:
+        while True:
+            try:
+                _queue.get_nowait()
+            except queue.Empty:
+                break
+            else:
+                _queue.task_done()
+        _pending.clear()
+
+
+def _worker_loop():
+    while True:
+        item = _queue.get()
+        try:
+            if item is None:
+                break
+            text, key = item
+            if not _enabled:
+                continue
+            with _play_lock:
+                path = recording_path(key) if key else None
+                if path and os.path.isfile(path):
+                    try:
+                        _play_file(path)
+                        continue
+                    except Exception:
+                        pass  # 录音损坏时回退到合成语音
+                _play(text)
+        finally:
+            with _pending_lock:
+                _pending.pop(item, None)
+            _queue.task_done()
+
+
+def _ensure_worker():
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(
+                target=_worker_loop, daemon=True, name="tts-worker")
+            _worker.start()
+
+
 def speak(text, key=None):
-    """播报一句提示；key 命中家长录音时优先播放录音。"""
+    """把一句提示放入播报队列（立即返回），由工作线程按顺序逐句播放。
+
+    key 命中家长录音时优先播放录音；队列内相同文本、或 2 秒内重复的同一句
+    指令会被跳过，避免同一指令反复触发叠音。
+    """
+    global _last_text, _last_at
     if not _enabled or not text:
         return
+    text = str(text).strip()
+    if not text:
+        return
 
-    def _run():
-        with _play_lock:
-            path = recording_path(key) if key else None
-            if path and os.path.isfile(path):
-                try:
-                    _play_file(path)
-                    return
-                except Exception:
-                    pass  # 录音损坏时回退到合成语音
-            _play(text)
+    now = time.monotonic()
+    item = (text, key)
+    with _pending_lock:
+        if item in _pending:
+            return
+        if text == _last_text and now - _last_at < _DEDUP_WINDOW_SEC:
+            return
+        _pending[item] = now
+        _last_text = text
+        _last_at = now
 
-    threading.Thread(target=_run, daemon=True).start()
+    _ensure_worker()
+    _queue.put(item)

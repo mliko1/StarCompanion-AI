@@ -4,8 +4,21 @@
 import json
 import os
 
+from sqlalchemy.exc import IntegrityError
+
 from database import models
 from database.db import SessionLocal
+
+
+def _commit_or_skip(db):
+    """并发首次启动时另一个进程可能已写入相同种子，忽略唯一约束冲突。"""
+    try:
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TASKS_JSON = os.path.join(ROOT, "data", "tasks.json")
@@ -43,8 +56,7 @@ def seed_tasks():
                 task_id=t["task_id"], name=t["name"], type=t["type"],
                 params=t.get("params"), difficulty=t.get("difficulty", 1),
                 category=t.get("category", ""), steps=steps))
-        db.commit()
-        return len(data["tasks"])
+        return len(data["tasks"]) if _commit_or_skip(db) else 0
     finally:
         db.close()
 
@@ -57,8 +69,7 @@ def seed_scenes():
             if not db.query(models.SceneInfo).filter_by(name=name).first():
                 db.add(models.SceneInfo(name=name))
                 n += 1
-        db.commit()
-        return n
+        return n if _commit_or_skip(db) else 0
     finally:
         db.close()
 
@@ -71,8 +82,7 @@ def seed_models():
             if not db.query(models.ModelVersion).filter_by(name=m["name"]).first():
                 db.add(models.ModelVersion(**m))
                 n += 1
-        db.commit()
-        return n
+        return n if _commit_or_skip(db) else 0
     finally:
         db.close()
 
@@ -81,9 +91,9 @@ def seed_child():
     db = SessionLocal()
     try:
         if db.query(models.ChildInfo).count() == 0:
-            db.add(models.ChildInfo(nickname="默认儿童"))
-            db.commit()
-            return 1
+            # 默认儿童归演示账号所有，不能再落入 NULL（全账号可见）分支
+            db.add(models.ChildInfo(nickname="默认儿童", owner_username="demo"))
+            return 1 if _commit_or_skip(db) else 0
         return 0
     finally:
         db.close()
@@ -97,27 +107,26 @@ def seed_users():
         if db.query(models.AppUser).count() == 0:
             db.add(models.AppUser(username="demo",
                                   password_hash=hash_password("123456")))
-            db.commit()
-            return 1
+            return 1 if _commit_or_skip(db) else 0
         return 0
     finally:
         db.close()
 
 
 def seed_all(include_demo=False):
-    """只种共享基础数据（任务/场景/模型）。
+    """只种共享基础数据（任务/场景/模型）与首次部署的 demo 登录账号。
 
-    默认儿童与 demo 账号属于演示数据，只有 include_demo=True（演示/测试环境）
-    才写入；正式库不再被演示数据污染。
+    默认儿童属于演示数据，只有 include_demo=True（演示/测试环境）才写入，
+    正式库不会被演示儿童污染；demo 账号是登录页承诺的首次部署入口，
+    始终在账号表为空时创建（家长可自行改密或删除）。
     """
     result = {
         "tasks": seed_tasks(),
         "scenes": seed_scenes(),
         "models": seed_models(),
         "children": 0,
-        "users": 0,
+        "users": seed_users(),
     }
     if include_demo:
         result["children"] = seed_child()
-        result["users"] = seed_users()
     return result

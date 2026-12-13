@@ -76,12 +76,38 @@ def test_isolation():
     ids_a = [c["id"] for c in data.get("children", [])]
     check("账号A能看到自己的儿童", child_a in ids_a, str(ids_a))
 
+    code, data = call(cb, "POST", "/api/children", {"nickname": nick})
+    check("账号B可用相同昵称创建儿童（按账号隔离）",
+          code == 200 and data.get("ok"), f"status={code}")
+
+    code, _ = call(ca, "POST", "/api/children", {"nickname": nick})
+    check("同账号重复昵称被拒(400)", code == 400, f"status={code}")
+
     code, data = call(cb, "GET", "/api/children")
     ids_b = [c["id"] for c in data.get("children", [])]
     check("账号B看不到账号A的儿童", child_a not in ids_b, str(ids_b))
 
     code, _ = call(cb, "GET", f"/api/plan?child_id={child_a}")
     check("账号B越权查方案被拒(404)", code == 404, f"status={code}")
+
+    for path in ("/api/reports/dashboard", "/api/reports/history",
+                 "/api/reports/latest_session"):
+        code, _ = call(cb, "GET", f"{path}?child_id={child_a}")
+        check(f"账号B越权{path}(404)", code == 404, f"status={code}")
+
+    code, data = call(cb, "GET", "/api/reports/history")
+    check("账号B默认历史报告不含他人数据",
+          code == 200 and all(r.get("child_id") != child_a
+                              for r in data.get("reports", [])),
+          f"status={code}")
+
+    code, data = call(cb, "GET", "/api/reports/latest_session")
+    check("账号B默认最近会话不含他人会话",
+          code == 200 and data.get("session_id") is None, str(data))
+
+    code, data = call(cb, "GET", "/api/reports/dashboard")
+    check("账号B默认仪表盘可访问", code == 200 and "total" in data,
+          f"status={code}")
 
     code, _ = call(cb, "PUT", f"/api/children/{child_a}",
                    {"nickname": "越权改名"})
@@ -97,6 +123,11 @@ def test_isolation():
 def main():
     code, _ = call(plain, "GET", "/api/children")
     check("未登录访问业务接口被拦截", code == 401, f"status={code}")
+
+    for path in ("/api/reports/dashboard", "/api/reports/history",
+                 "/api/reports/latest_session"):
+        code, _ = call(plain, "GET", path)
+        check(f"未登录{path}被拦截", code == 401, f"status={code}")
 
     code, _ = call(web, "POST", "/api/auth/login",
                    {"username": "demo", "password": "wrong"})
@@ -130,6 +161,10 @@ def main():
     code, data = call(plain, "POST", "/api/auth/register",
                       {"username": name, "password": old_pwd})
     check("改密测试账号注册", code == 200 and data.get("ok"), f"status={code}")
+
+    code, _ = call(plain, "POST", "/api/auth/register",
+                   {"username": name, "password": old_pwd})
+    check("重复用户名注册被拒(400)", code == 400, f"status={code}")
 
     code, _ = call(pw_web, "POST", "/api/auth/login",
                    {"username": name, "password": "wrong"})

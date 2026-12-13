@@ -116,18 +116,19 @@ def current_user(request: Request):
 
 
 def visible_children(request: Request):
-    """只看自己的档案；历史未归属数据（owner_username=NULL）对所有人可见，
-    保证老库升级后原有记录不丢失。"""
+    """只看自己的档案；历史未归属数据（owner_username=NULL）对已登录账号可见，
+    保证老库升级后原有记录不丢失；未登录返回空列表，绝不回退全量。"""
     from database import models
     from database.db import SessionLocal
-    user = current_user(request)
+    allowed = ownership.visible_child_ids(request)
+    if not allowed:
+        return []
     db = SessionLocal()
     try:
-        q = db.query(models.ChildInfo)
-        if user:
-            q = q.filter((models.ChildInfo.owner_username == user) |
-                         (models.ChildInfo.owner_username.is_(None)))
-        return [_child_to_dict(c) for c in q.order_by(models.ChildInfo.id).all()]
+        q = (db.query(models.ChildInfo)
+             .filter(models.ChildInfo.id.in_(allowed))
+             .order_by(models.ChildInfo.id))
+        return [_child_to_dict(c) for c in q.all()]
     finally:
         db.close()
 
@@ -139,10 +140,16 @@ def list_children(request: Request):
 
 @app.get("/api/plan")
 def get_plan(child_id: int | None = None, request: Request = None):
-    """个性化训练方案推荐（基于该儿童历史完成情况）。"""
+    """个性化训练方案推荐（基于该儿童历史完成情况）。
+
+    child_id 缺省时只在当前账号可见儿童范围内统计，防止看到他人数据。
+    """
     ownership.ensure_child_owned(request, child_id)
     from core.plan import build_plan
-    return build_plan(child_id)
+    if child_id is not None:
+        return build_plan(child_id)
+    return build_plan(
+        None, allowed_child_ids=ownership.visible_child_ids(request))
 
 
 # ---------- 注册子路由 ----------

@@ -22,8 +22,32 @@ def current_username(request: Request) -> str | None:
     """当前登录用户名；令牌已由全局鉴权中间件校验，此处只取归属。"""
     from api.auth import token_of
     from services import auth_service
+    if request is None:
+        return None
     session = auth_service.verify_token(token_of(request))
     return session["username"] if session else None
+
+
+def visible_child_ids(request: Request) -> set[int]:
+    """当前账号可见的儿童 id 集合：自己名下 + 历史未归属（owner 为 NULL）。
+
+    未登录 / 无法识别账号时返回空集合，绝不回退为「全部儿童」。
+    报告、统计、方案等所有「child_id 缺省」场景都必须用它限定范围。
+    """
+    if request is None:
+        return set()
+    user = current_username(request)
+    if not user:
+        return set()
+    db = SessionLocal()
+    try:
+        rows = (db.query(models.ChildInfo.id)
+                .filter((models.ChildInfo.owner_username == user) |
+                        (models.ChildInfo.owner_username.is_(None)))
+                .all())
+        return {r[0] for r in rows}
+    finally:
+        db.close()
 
 
 def child_owner(child_id):

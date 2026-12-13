@@ -29,7 +29,6 @@ import math
 import os
 from collections import namedtuple
 
-from clap_core import point_reliable
 from pose_utils import body_scale, hand_center_21
 from action_base import clap_check, ClapCounter
 
@@ -37,6 +36,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACTIONS_JSON = os.path.join(ROOT, "data", "actions.json")
 
 Pt = namedtuple("Pt", ["x", "y", "z", "visibility"])
+
+# 动作级可见性默认门控（原 0.3）。低可见不再直接拒绝，按权重降低置信度。
+DEFAULT_MIN_VISIBILITY = 0.2
+# 加权置信度命中阈值：几何条件刚过阈值约 0.5，可见度不足时按比例降分。
+HIT_CONFIDENCE = 0.45
 
 _OPS = {
     "<": lambda v, t: v < t,
@@ -187,6 +191,97 @@ def _cond_score(lms, cond, scale=1.0, hands=None, geom_scale=1.0):
     return max(0.0, min(1.0, 0.5 + margin / (2.0 * span)))
 
 
+def _point_weight(lm, min_visibility):
+    """单关键点可见度权重 0~1。
+
+    低于门控不再直接拒绝：可见度越低权重越小，最终按加权置信度判定。
+    出画（坐标越界）额外减半，避免模型"猜"出来的坐标主导判定。
+    """
+    if lm is None:
+        return 0.0
+    vis = float(getattr(lm, "visibility", 0.0) or 0.0)
+    floor = max(0.05, min_visibility * 0.25)
+    w = (vis - floor) / max(min_visibility - floor, 1e-6)
+    w = max(0.0, min(1.0, w))
+    if not (-0.02 < lm.x < 1.02 and -0.02 < lm.y < 1.02):
+        w *= 0.5
+    return w
+
+
+def _needed_points(action, hands=None):
+    needed = set()
+    for group in action["rules"]:
+        for c in group:
+            for key in ("a", "b", "c", "d"):
+                if key in c:
+                    needed |= _pt_indices(c[key], hands)
+    return needed
+
+
+def _visibility_factor(lms, action, hands=None):
+    """动作关键点的可见度因子（木桶效应：最差点决定可信度）。"""
+    needed = _needed_points(action, hands)
+    if not needed:
+        return 1.0
+    min_vis = action.get("min_visibility", DEFAULT_MIN_VISIBILITY)
+    weights = [_point_weight(lms[i] if i < len(lms) else None, min_vis)
+               for i in needed]
+    return min(weights) if weights else 1.0
+
+
+def find_action(action_id, actions=None):
+    """按动作 id 取动作定义；找不到返回 None。"""
+    if not action_id:
+        return None
+    for a in (actions if actions is not None else load_actions()):
+        if a["id"] == action_id:
+            return a
+    return None
+
+
+def explain_miss(lms, action, amplitude_scale=1.0, hands=None,
+                 normalize_scale=True):
+    """未命中诊断：返回最接近命中的条件组、未满足条件与关键点可见性。
+
+    用于训练时输出诊断日志（帧号由调用方补充），便于量化误拒原因。
+    """
+    if not lms or not action:
+        return None
+    geom_scale = 1.0 / (body_scale(lms) if normalize_scale else 1.0)
+    needed = _needed_points(action, hands)
+    visibility = {i: round(float(getattr(lms[i], "visibility", 0.0) or 0.0), 3)
+                  for i in sorted(needed) if i < len(lms)}
+    best = None
+    for group in action["rules"]:
+        conds = []
+        for c in group:
+            v, t = _value_threshold(lms, c, amplitude_scale, hands, geom_scale)
+            conds.append({
+                "feature": c["f"], "op": c["op"],
+                "threshold": round(float(t), 4), "value": round(float(v), 4),
+                "ok": bool(_OPS[c["op"]](v, t)),
+                "score": round(_cond_score(
+                    lms, c, amplitude_scale, hands, geom_scale), 3),
+            })
+        group_score = min((c["score"] for c in conds), default=0.0)
+        if best is None or group_score > best["group_score"]:
+            best = {"group_score": group_score, "conditions": conds}
+    unmet = [f"{c['feature']}{c['op']}{c['threshold']} "
+             f"(\u5b9e\u9645 {c['value']})"
+             for c in best["conditions"] if not c["ok"]]
+    gate = _visibility_factor(lms, action, hands)
+    return {
+        "action_id": action["id"],
+        "min_visibility": action.get("min_visibility",
+                                     DEFAULT_MIN_VISIBILITY),
+        "visibility": visibility,
+        "visibility_factor": round(gate, 3),
+        "unmet": unmet,
+        "group_score": best["group_score"],
+        "hit_confidence": HIT_CONFIDENCE,
+    }
+
+
 def load_actions(path=ACTIONS_JSON):
     with open(path, encoding="utf-8") as f:
         return json.load(f)["actions"]
@@ -248,25 +343,23 @@ def _detect_with_scores(lms, actions=None, amplitude_scale=1.0,
     for a in actions:
         if allow_set is not None and a["id"] not in allow_set:
             continue
-        needed = set()
-        for group in a["rules"]:
-            for c in group:
-                for key in ("a", "b", "c", "d"):
-                    if key in c:
-                        needed |= _pt_indices(c[key], hands)
-        if not all(point_reliable(lms[i], min_visibility=a.get("min_visibility", 0.3))
-                   for i in needed):
+        # 可见度不再「全部关键点必须可靠」硬拒绝，改为可视度权重：
+        # 关键点缺失/低可见时按最差点降低整体置信度，仍有机会在几何充分时命中。
+        vis_factor = _visibility_factor(lms, a, hands)
+        if vis_factor <= 0.0:
             continue
         for group in a["rules"]:
             if not all(_eval(lms, c, amplitude_scale, hands, geom_scale)
                        for c in group):
                 continue
+            # 组内 AND 取最弱条件（木桶效应），再按可见度打折（最多打五折）
+            base = min(_cond_score(lms, c, amplitude_scale, hands, geom_scale)
+                       for c in group)
+            score = base * (0.5 + 0.5 * vis_factor)
+            if score < HIT_CONFIDENCE:
+                continue
             hits.add(a["id"])
-            # 多组 OR 取"最充分的一组"；组内 AND 取最弱条件（木桶效应）
-            scores[a["id"]] = max(
-                scores.get(a["id"], 0.0),
-                min(_cond_score(lms, c, amplitude_scale, hands, geom_scale)
-                    for c in group))
+            scores[a["id"]] = max(scores.get(a["id"], 0.0), score)
     return _resolve_conflicts(hits, actions, protect=protect), scores
 
 
@@ -300,7 +393,8 @@ class ActionTracker:
     """
 
     def __init__(self, actions=None, amplitude_scale=1.0, speed_scale=1.0,
-                 allowed=None, protect=None, stable_frames=3, min_score=0.0):
+                 allowed=None, protect=None, stable_frames=3,
+                 min_score=0.0, smooth_threshold=None):
         self.actions = actions if actions is not None else load_actions()
         self.amplitude_scale = amplitude_scale
         self.speed_scale = speed_scale
@@ -308,14 +402,19 @@ class ActionTracker:
         self.protect = protect
         self.stable_frames = max(1, int(stable_frames))
         self.min_score = float(min_score)   # 连续置信度门槛，过滤"刚蹭到阈值"的误判
+        # None 表示关闭加权平滑命中（严格 stable_frames）；训练链路按灵敏度档位开启
+        self.smooth_threshold = (None if smooth_threshold is None
+                                 else float(smooth_threshold))
         self._clap = ClapCounter(speed_scale=speed_scale)
         self._streak = {}
+        self._smooth = {}       # 命中帧的加权平滑置信度（允许 2 帧强命中确认）
         self._last_frame_id = None
         self.last_scores = {}   # 最近一帧各命中动作的连续置信度
 
     def reset(self):
         self._clap.reset()
         self._streak.clear()
+        self._smooth.clear()
         self._last_frame_id = None
         self.last_scores = {}
 
@@ -340,17 +439,28 @@ class ActionTracker:
         # clap 命中 = 单帧规则命中 且 骤降防伪通过（真合拢）
         if "clap" in hits and not self._clap.contact:
             hits = [h for h in hits if h != "clap"]
-        # 稳定性确认：非瞬时动作需连续命中 stable_frames 帧才输出，
-        # 避免单帧抖动/误触被当成完成；clap 已有骤降防伪，跳过此步。
+        # 稳定性确认：非瞬时动作默认需连续 stable_frames 帧命中；
+        # 同时允许「加权平滑命中」：连续 2 帧且平滑置信度 >= smooth_threshold
+        # 也确认，减少孩子动作幅度小/关键点抖动造成的漏判。clap 跳过此步。
         stable = []
         for hid in hits:
             if hid == "clap":
                 stable.append(hid)
                 continue
+            score = float(scores.get(hid, 0.5))
             self._streak[hid] = self._streak.get(hid, 0) + 1
-            if self._streak[hid] >= self.stable_frames:
+            prev = self._smooth.get(hid, score)
+            self._smooth[hid] = 0.5 * score + 0.5 * prev
+            if (self._streak[hid] >= self.stable_frames or
+                    (self.smooth_threshold is not None and
+                     self._streak[hid] >= 2 and
+                     self._smooth[hid] >= self.smooth_threshold)):
                 stable.append(hid)
         for hid in list(self._streak):
             if hid not in hits:
                 del self._streak[hid]
+                if hid in self._smooth:
+                    self._smooth[hid] *= 0.5
+                    if self._smooth[hid] < 0.2:
+                        del self._smooth[hid]
         return stable
