@@ -120,7 +120,8 @@ def dashboard_stats(child_id=None, allowed_child_ids=None):
             "suggestions": suggestions,
             "interpretation": _interpret(total, completion_rate, pdi,
                                           indep_rate, unc_ratio),
-            "plan": build_plan(child_id)["plan"],
+            "plan": build_plan(
+                child_id, allowed_child_ids=allowed_child_ids)["plan"],
         }
     finally:
         db.close()

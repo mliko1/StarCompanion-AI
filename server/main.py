@@ -9,7 +9,7 @@
 
 import os
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -94,7 +94,12 @@ def health():
 def system_status(request: Request):
     from services.training_service import training
     # 训练状态里含儿童档案、识别结果等敏感字段；越权统一 404 脱敏。
-    ownership.ensure_session_owned(request, training.session_id)
+    try:
+        ownership.ensure_session_owned(request, training.session_id)
+    except HTTPException:
+        # 训练引擎是全局单例：他人会话对当前账号不可见，只回报状态机状态，
+        # 否则其他账号打开首页会整页加载失败（与 /api/training/status 一致）。
+        return {"service": "星伴AI", "training": {"state": training.state}}
     return {"service": "星伴AI", "training": training.status()}
 
 
@@ -116,18 +121,19 @@ def current_user(request: Request):
 
 
 def visible_children(request: Request):
-    """只看自己的档案；历史未归属数据（owner_username=NULL）对所有人可见，
-    保证老库升级后原有记录不丢失。"""
+    """只看自己的档案；历史未归属数据（owner_username=NULL）对已登录账号可见，
+    保证老库升级后原有记录不丢失；未登录返回空列表，绝不回退全量。"""
     from database import models
     from database.db import SessionLocal
-    user = current_user(request)
+    allowed = ownership.visible_child_ids(request)
+    if not allowed:
+        return []
     db = SessionLocal()
     try:
-        q = db.query(models.ChildInfo)
-        if user:
-            q = q.filter((models.ChildInfo.owner_username == user) |
-                         (models.ChildInfo.owner_username.is_(None)))
-        return [_child_to_dict(c) for c in q.order_by(models.ChildInfo.id).all()]
+        q = (db.query(models.ChildInfo)
+             .filter(models.ChildInfo.id.in_(allowed))
+             .order_by(models.ChildInfo.id))
+        return [_child_to_dict(c) for c in q.all()]
     finally:
         db.close()
 
@@ -139,10 +145,16 @@ def list_children(request: Request):
 
 @app.get("/api/plan")
 def get_plan(child_id: int | None = None, request: Request = None):
-    """个性化训练方案推荐（基于该儿童历史完成情况）。"""
+    """个性化训练方案推荐（基于该儿童历史完成情况）。
+
+    child_id 缺省时只在当前账号可见儿童范围内统计，防止看到他人数据。
+    """
     ownership.ensure_child_owned(request, child_id)
     from core.plan import build_plan
-    return build_plan(child_id)
+    if child_id is not None:
+        return build_plan(child_id)
+    return build_plan(
+        None, allowed_child_ids=ownership.visible_child_ids(request))
 
 
 # ---------- 注册子路由 ----------
@@ -213,7 +225,7 @@ def create_child(req: ChildRequest, request: Request):
         return {"ok": True, "child": _child_to_dict(c)}
     except IntegrityError:
         db.rollback()
-        return {"ok": False, "msg": "昵称已被使用，请换一个"}
+        raise HTTPException(status_code=400, detail="该昵称已存在，请换一个昵称")
     finally:
         db.close()
 
@@ -229,7 +241,7 @@ def update_child(child_id: int, req: ChildRequest, request: Request = None):
         c = crud.update_child(child_id, values["nickname"], values["birth_year"],
                               values["gender"], values["notes"])
     except IntegrityError:
-        return {"ok": False, "msg": "昵称已被使用，请换一个"}
+        raise HTTPException(status_code=400, detail="该昵称已存在，请换一个昵称")
     if not c:
         return {"ok": False, "msg": "档案不存在"}
     return {"ok": True, "child": _child_to_dict(c)}

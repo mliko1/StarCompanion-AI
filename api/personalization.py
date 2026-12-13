@@ -27,9 +27,15 @@ class ConfirmHandRequest(BaseModel):
 @router.get("/profiles")
 def profiles(child_id: int | None = None, task_id: int | None = None,
              request: Request = None):
-    """查询个体化档案（含观察样本/人工确认/状态/置信度）。"""
+    """查询个体化档案（含观察样本/人工确认/状态/置信度）。
+
+    child_id 缺省时只返回当前账号可见儿童的档案，未登录返回空结果。
+    """
     ownership.ensure_child_owned(request, child_id)
     rows = crud.list_personal_profiles(child_id=child_id, task_id=task_id)
+    if child_id is None:
+        allowed = ownership.visible_child_ids(request)
+        rows = [r for r in rows if r.child_id in allowed]
     return {"profiles": [_profile_to_dict(r) for r in rows]}
 
 

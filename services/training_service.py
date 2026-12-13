@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """训练任务调度服务（开始/暂停/恢复/结束 + 状态管理）。
 
 支持两类任务：
@@ -12,7 +12,9 @@
 状态机：idle -> running <-> paused -> done / aborted
 """
 
+import csv
 import datetime
+import json
 import logging
 import math
 import os
@@ -42,13 +44,13 @@ from services.vision_events import make_event, events  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_HOLD_SEC = 1.5
+DEFAULT_HOLD_SEC = 1.2
 MAX_HOLD_SEC = 30.0        # hold_sec 上限，避免异常大值卡死训练
 INSTANT_HOLD_SEC = 0.3     # 瞬时动作完成保持时长（拍手/挥手不应套 2 秒 hold）
 
 # 保持判定的抖动容差：连续 miss 超过该秒数才重置计时，
 # 避免关键点轻微抖动导致"做对了却永远完不成"
-MISS_TOLERANCE_SEC = 0.4
+MISS_TOLERANCE_SEC = 0.8
 
 # 识别灵敏度（训练页提供三档）
 # relaxed：放宽幅度/可见性门槛、减少稳定帧，适合动作幅度小或刚开始训练；
@@ -57,12 +59,47 @@ MISS_TOLERANCE_SEC = 0.4
 # 严格档的保守性由 amplitude / stable / visibility 体现，而非一味抬高置信度门槛。
 SENSITIVITY = {
     "relaxed":  {"amplitude": 0.80, "stable": 2, "visibility": 0.30,
-                 "miss_tol": 0.6, "min_score": 0.52},
+                 "miss_tol": 0.8, "min_score": 0.52, "smooth": 0.65},
     "standard": {"amplitude": 1.00, "stable": 3, "visibility": None,
-                 "miss_tol": 0.4, "min_score": 0.52},
+                 "miss_tol": 0.8, "min_score": 0.52, "smooth": 0.70},
     "strict":   {"amplitude": 1.15, "stable": 4, "visibility": 0.50,
-                 "miss_tol": 0.2, "min_score": 0.54},
+                 "miss_tol": 0.6, "min_score": 0.54, "smooth": None},
 }
+
+# 未命中诊断日志：帧号/目标动作/未满足条件/关键点可见度，便于量化调阈值
+DIAG_LOG_PATH = os.path.join(ROOT, "logs", "recognition_diagnostics.csv")
+_diag_lock = threading.Lock()
+
+
+def _log_action_miss(frame_id, action_id, diag, amplitude_scale):
+    """把一次未命中原因追加到诊断 CSV（1MB 轮转，写入失败不影响训练）。"""
+    if not diag:
+        return
+    try:
+        os.makedirs(os.path.dirname(DIAG_LOG_PATH), exist_ok=True)
+        if (os.path.exists(DIAG_LOG_PATH) and
+                os.path.getsize(DIAG_LOG_PATH) > 1024 * 1024):
+            os.replace(DIAG_LOG_PATH, DIAG_LOG_PATH + ".1")
+        new_file = not os.path.exists(DIAG_LOG_PATH)
+        with _diag_lock, open(DIAG_LOG_PATH, "a", newline="",
+                              encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            if new_file:
+                writer.writerow([
+                    "time", "frame_id", "action_id", "unmet",
+                    "visibility_json", "group_score", "visibility_factor",
+                    "amplitude_scale", "min_visibility", "hit_confidence"])
+            writer.writerow([
+                datetime.datetime.now().isoformat(timespec="milliseconds"),
+                frame_id, action_id,
+                " | ".join(diag.get("unmet") or []) or "-",
+                json.dumps(diag.get("visibility") or {}, ensure_ascii=False),
+                diag.get("group_score"), diag.get("visibility_factor"),
+                amplitude_scale, diag.get("min_visibility"),
+                diag.get("hit_confidence"),
+            ])
+    except Exception as e:
+        print(f"[diag] 诊断日志写入失败: {e}", flush=True)
 
 # 瞬时动作：用「原始关键点」识别（平滑会抹掉拍手这种瞬间合掌的峰值）
 # 持续动作（举手等）：仍用「平滑关键点」，配合 hold_sec 防抖更稳
@@ -623,6 +660,7 @@ class TrainingService:
             protect=target_set,
             stable_frames=cfg["stable"],
             min_score=cfg["min_score"],
+            smooth_threshold=cfg["smooth"],
         )
 
     # ---------- 动作类任务 ----------
@@ -665,6 +703,7 @@ class TrainingService:
         # allowed 白名单只检测目标动作；clap 的骤降防伪由 ActionTracker 保留。
         tracker = self._make_action_tracker(target_action)
         miss_since = None  # 最近一次 miss 的起始时间（用于抖动容差）
+        diag_last = 0.0    # 诊断日志节流：最多每 0.5s 记录一条
         self.action_frames = 0      # 每个动作重新统计命中率（置信度）
         self.action_hits = 0
         self.action_score_sum = 0.0  # 连续置信度累计（规则裕量）
@@ -717,11 +756,23 @@ class TrainingService:
                 miss_since = None
                 if self.hold_start is None:
                     self.hold_start = now
+                    # 命中即正向反馈：画面提示 + 一句鼓励（每次保持只播一次）
+                    self.message = f"做对了！保持 {effective_hold:.1f} 秒"
+                    tts.speak("做对了，保持住")
                 if now - self.hold_start >= effective_hold:
                     self._finish(completed=True)
                     return True
             else:
                 self.detected_now = False
+                # 诊断日志：记录未满足条件与各关键点可见度，便于量化调阈值
+                if now - diag_last >= 0.5:
+                    diag_last = now
+                    act = action_engine.find_action(target_action,
+                                                    tracker.actions)
+                    diag = action_engine.explain_miss(
+                        lms, act, tracker.amplitude_scale, hands)
+                    _log_action_miss(det["frame_id"], target_action, diag,
+                                     tracker.amplitude_scale)
                 # 容差：短暂 miss 不重置计时，只有连续 miss 超过档位容差才重新计时
                 if miss_since is None:
                     miss_since = now
