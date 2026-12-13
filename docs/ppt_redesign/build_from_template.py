@@ -50,12 +50,15 @@ SHOT = {
     "review": SHOTS / "review.png",
 }
 VIZ = ASSETS / "viz"
+REF = ASSETS / "ref"
 
 
 def asset(key):
-    """'viz:xxx' 取科技可视化成果图，其余取项目真实界面截图。"""
-    if str(key).startswith("viz:"):
+    """viz: 自绘可视化成果；ref: 用户与分享链接提供的技术原理配图；其余为真实界面截图。"""
+    if key.startswith("viz:"):
         return VIZ / f"viz_{key[4:]}.png"
+    if key.startswith("ref:"):
+        return REF / key[4:]
     return SHOT[key]
 
 
@@ -276,9 +279,9 @@ TEXT = {
     },
     5: {
         18: "面向孤独症儿童家庭康复训练，用普通摄像头识别动作、姿态与人-物交互，辅助行为记录、提示依赖分析与个体化决策。",
-        20: "首页看统计与训练状态，训练页看实时识别。",
+        20: "配图：33 点姿态与手部关键点叠加实时画面，对应感知层关键点提取。",
         22: "视觉识别 → 行为判定 → 记录复核 → 个体化推荐",
-        28: "AI 结果与人工确认分表存储，视频可回放。",
+        28: "右上动作确认、右下时序曲线，对应行为判定与分表存储。",
     },
     6: {
         13: "工程规模指标", 14: "四大能力模块",
@@ -291,8 +294,8 @@ TEXT = {
         "37.1": "动作规则数", 38: "规则覆盖",
     },
     7: {
-        34: "基础模型看见，增强技术判断动作。",
-        35: "全部落地于源码，可按文件核对。",
+        34: "配图：33 点骨架、DTW 时序对齐、多目标跟踪与动作序列帧示意。",
+        35: "对应感知层→理解层→物品层技术链路，均可在源码核对。",
         44: "从关键点平滑到连续置信度",
         56: "姿态", 59: "手部",
         62: "主人体", 63: "手部关联",
@@ -317,9 +320,9 @@ TEXT = {
     },
     10: {2: "实践验证与创新优势"},
     11: {
-        14: "网页端、训练大屏、专业报告，真实运行界面。",
+        14: "系统界面与技术栈配图：Vue 管理端、实时检测、FastAPI 接口与 ESP32 交互盒。",
         "15.0": "首页仪表盘", "16.0": "训练操作",
-        "17.0": "训练大屏", "18.0": "家庭校准",
+        "17.0": "Vue 管理端", "18.0": "实时检测画面",
         "19.0": "专业报告",
     },
     12: {
@@ -327,7 +330,7 @@ TEXT = {
         18: "把物品放进绿色引导框缓慢转动。",
         19: "自动采集并生成 YOLO 标注", 20: "早停自动训练到收敛",
         21: "导出家庭专属模型",
-        41: "训练完成自动纳入目标候选。",
+        41: "配图：家庭校准后的同名物品检测框，训练完成自动纳入目标候选。",
         42: "重新校准覆盖旧模型", 43: "训练页自动同步候选",
         44: "基础模型与家庭模型合并",
         33: "场景：家庭", 34: "校准入口",
@@ -365,17 +368,20 @@ TEXT = {
 
 # 图片替换：页 -> {形状路径: 素材键}；'viz:' 为科技可视化成果图，其余为真实界面截图
 PICS = {
-    4: {23: "viz:network"},
-    5: {15: "viz:flow", 16: "dashboard", 17: "viz:pose", 25: "viz:enhance"},
-    7: {46: "viz:metrics", 47: "viz:threshold", 48: "viz:fsm",
-        49: "viz:radar", 52: "viz:enhance"},
-    8: {25: "viz:calibration", 26: "viz:schema", 27: "viz:report"},
-    11: {"20.0": "dashboard", "21.0": "training", "22.0": "viz:schema",
-         "23.0": "viz:flow", "24.0": "viz:report", 26: "viz:network",
-         27: "viz:fsm", 28: "report"},
-    12: {27: "viz:calibration", 28: "training", 29: "viz:metrics",
+    # 技术方案相关页：技术原理配图与自绘可视化交替，全部配简要图片说明
+    4: {23: "ref:ref_opencv.jpg"},
+    5: {15: "ref:usr_01_pose_child.jpg", 16: "dashboard",
+        17: "ref:ref_hand.jpg", 25: "ref:ref_pose.jpg"},
+    7: {46: "ref:usr_04_skeleton33.png", 47: "ref:ref_dtw.jpg",
+        48: "ref:ref_tracking.jpg", 49: "ref:usr_03_action_frames.jpg",
+        52: "ref:ref_action_dataset.jpg"},
+    8: {25: "ref:ref_echarts.jpg", 26: "viz:schema", 27: "viz:report"},
+    11: {"20.0": "dashboard", "21.0": "training", "22.0": "ref:ref_vue.jpg",
+         "23.0": "ref:ref_opencv.jpg", "24.0": "report", 26: "viz:flow",
+         27: "ref:ref_fastapi.jpg", 28: "ref:ref_esp32_dark.png"},
+    12: {27: "ref:usr_05_yolo_objects.png", 28: "training", 29: "viz:metrics",
          30: "viz:threshold", 31: "viz:flow"},
-    14: {13: "viz:radar"},
+    14: {13: "ref:usr_02_scenes.jpg"},
 }
 
 # 需要替换为项目图标（清除水印/人物占位）：页 -> 路径列表
@@ -536,7 +542,7 @@ def build():
         for path, key in mapping.items():
             try:
                 set_pic(slide, get_shape(slide, path), asset(key),
-                        mode="contain" if str(key).startswith("viz:") else "crop")
+                        mode="contain" if str(key).startswith(("viz:", "ref:")) else "crop")
             except (IndexError, AttributeError, ValueError) as e:
                 print(f"[warn] pic s{page} {path}: {e}")
     for page, paths in ICON_PICS.items():
