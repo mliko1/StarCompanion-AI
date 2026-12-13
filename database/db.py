@@ -163,6 +163,52 @@ def _ensure_child_nickname_per_owner():
         raw.close()
 
 
+def _claim_legacy_children():
+    """把历史未归属儿童（owner_username=NULL）绑定到具体账号。
+
+    旧库在没有账号体系时创建的儿童档案 owner_username 为 NULL，而可见性
+    规则是「NULL 对所有登录账号可见」，导致不同账号登录后看到同一批训练
+    记录与报告。启动时做一次性迁移：
+    1. 优先绑定到与昵称同名的账号（如儿童 lulu -> 账号 lulu）；
+    2. 找不到同名账号时绑定到最早注册的账号；
+    3. 还没有任何账号时保持 NULL，可重复执行，已归属档案不受影响。
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    from database import models
+    db = SessionLocal()
+    try:
+        orphans = (db.query(models.ChildInfo)
+                   .filter(models.ChildInfo.owner_username.is_(None))
+                   .all())
+        if not orphans:
+            return 0
+        users = (db.query(models.AppUser)
+                 .order_by(models.AppUser.created_at, models.AppUser.id)
+                 .all())
+        if not users:
+            return 0
+        by_name = {u.username.lower(): u.username for u in users}
+        fallback = users[0].username
+        claimed = 0
+        for child in orphans:
+            owner = by_name.get((child.nickname or "").lower(), fallback)
+            try:
+                child.owner_username = owner
+                db.commit()
+                claimed += 1
+            except IntegrityError:
+                # 目标账号已有同名儿童：保持未归属，避免破坏唯一约束
+                db.rollback()
+                print(f"[migrate] 儿童 {child.nickname!r} 无法归属到 {owner}"
+                      "（该账号已有同名档案）")
+        if claimed:
+            print(f"[migrate] 已将 {claimed} 个历史儿童档案归属到对应账号")
+        return claimed
+    finally:
+        db.close()
+
+
 def get_db():
     """FastAPI 依赖：每次请求一个独立会话，请求结束自动关闭。"""
     db = SessionLocal()
@@ -186,6 +232,7 @@ def init_db():
             raise
     _ensure_indexes()
     _ensure_child_nickname_per_owner()
+    _claim_legacy_children()
     # 演示库/显式开启时才写演示儿童与 demo 账号；正式库默认不写演示儿童。
     include_demo = os.environ.get("XINGBAN_SEED_DEMO") == "1" or \
         os.path.basename(DB_PATH) in ("xingban_demo.db", "xingban_test.db")
