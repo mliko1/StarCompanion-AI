@@ -66,13 +66,18 @@ def _recover_exports():
     for cls in os.listdir(runs_dir):
         best = os.path.join(runs_dir, cls, "weights", "best.pt")
         target = os.path.join(MODELS_DIR, f"custom_{cls}.pt")
-        if os.path.exists(best) and not os.path.exists(target):
-            try:
-                os.makedirs(MODELS_DIR, exist_ok=True)
-                import shutil
-                shutil.copyfile(best, target)
-            except OSError:
-                pass
+        if not os.path.isfile(best) or os.path.getsize(best) == 0:
+            continue
+        # 重新校准同一个物品时，必须用新训练出的 best.pt 覆盖旧模型，
+        # 否则页面看到的还是上一次的模型，训练页也一直用旧识别结果。
+        if os.path.isfile(target) and os.path.getmtime(best) <= os.path.getmtime(target):
+            continue
+        try:
+            os.makedirs(MODELS_DIR, exist_ok=True)
+            import shutil
+            shutil.copyfile(best, target)
+        except OSError:
+            pass
 
 
 def list_models():
@@ -235,7 +240,9 @@ class CalibrationService:
             model_path = os.path.join(MODELS_DIR, f"custom_{cls}.pt")
             if os.path.exists(model_path):
                 self.state = "done"
-                self.message = f"训练完成！已能识别 {cls}，模型：custom_{cls}.pt"
+                self.message = (
+                    f"训练完成！已能识别 {cls}（custom_{cls}.pt），"
+                    "可在「训练操作」的自定义物品候选中直接使用")
             else:
                 self.state = "error"
                 self.error = "训练结束但未生成模型，请查看服务端日志"
@@ -266,6 +273,11 @@ class CalibrationService:
             "guide_box_ratio": GUIDE_BOX_RATIO,
             "camera_running": camera.running,
             "models": list_models(),
+            "pending_model": (self.class_name
+                              if self.state == "training" and self.class_name else None),
+            "usage_hint": (
+                "训练完成后模型会自动加入「训练操作」中生活技能任务的"
+                "「自定义物品候选」，以绿色标签显示，无需手动导入。"),
             "progress": self._train_progress(),
         }
 

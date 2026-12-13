@@ -26,7 +26,7 @@ from server.main import app  # noqa: E402
 
 
 class LocalClientScope:
-    """TestClient 默认 client host=testclient，这里模拟本机桌面原生请求。"""
+    """TestClient 默认 client host=testclient，这里模拟无 Origin 的本机调用。"""
 
     def __init__(self, inner):
         self.inner = inner
@@ -73,7 +73,7 @@ def uncertain_session(child_id, code):
     return s, v
 
 
-def test_cors_and_desktop_token():
+def test_cors_and_public_health():
     r = client.get("/api/health", headers={"Origin": "http://localhost:8080"})
     check("CORS 本机来源放行且带凭据",
           r.status_code == 200
@@ -81,17 +81,9 @@ def test_cors_and_desktop_token():
           and r.headers.get("access-control-allow-credentials") == "true")
     r = client.get("/api/health", headers={"Origin": "https://evil.example"})
     check("CORS 外站来源拒绝", r.headers.get("access-control-allow-origin") is None)
-    check("无 Origin 的桌面原生请求可用", client.get("/api/health").status_code == 200)
+    check("无 Origin 的本机请求可用", client.get("/api/health").status_code == 200)
     check("health 为公开探活接口", client.get("/api/health").json() == {"ok": True})
     check("status 需登录", client.get("/api/status").status_code == 401)
-    check("desktop-token 缺证明头被拒",
-          client.post("/api/auth/desktop-token", json={}).status_code == 403)
-    check("desktop-token 非本地 Origin 被拒",
-          client.post("/api/auth/desktop-token", json={}, headers={
-              "X-Desktop-Client": "1", "Origin": "https://evil.example"}).status_code == 403)
-    r = client.post("/api/auth/desktop-token", json={}, headers={
-        "X-Desktop-Client": "1", "Origin": "http://127.0.0.1:8080"})
-    check("desktop-token 桌面证明头通过", r.status_code == 200 and r.json().get("token"))
     check("空库补种 demo 账号", auth_service.authenticate("demo", "123456") is not None)
 
 
@@ -171,7 +163,7 @@ def test_mjpeg_stops_when_camera_off():
 
 
 def main():
-    test_cors_and_desktop_token()
+    test_cors_and_public_health()
     test_isolation_review_and_stats()
     test_mjpeg_stops_when_camera_off()
     failed = [n for n, ok in results if not ok]

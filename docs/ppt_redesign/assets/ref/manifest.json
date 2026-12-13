@@ -1,0 +1,212 @@
+[
+ {
+  "key": "usr_01_pose_child.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\usr_01_pose_child.jpg",
+  "desc": "儿童举手姿态关键点叠加与动作确认界面",
+  "size": [
+   1080,
+   608
+  ],
+  "src": "user"
+ },
+ {
+  "key": "usr_02_scenes.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\usr_02_scenes.jpg",
+  "desc": "十宫格：感知、检测、判定、语音反馈、训练报告与个体化方案",
+  "size": [
+   1080,
+   720
+  ],
+  "src": "user"
+ },
+ {
+  "key": "usr_03_action_frames.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\usr_03_action_frames.jpg",
+  "desc": "五类动作时序帧：拾取、折叠、倾倒、放入、假装放置",
+  "size": [
+   1034,
+   970
+  ],
+  "src": "user"
+ },
+ {
+  "key": "usr_04_skeleton33.png",
+  "path": "docs\\ppt_redesign\\assets\\ref\\usr_04_skeleton33.png",
+  "desc": "33 点姿态骨架编号与关节角度标注",
+  "size": [
+   1080,
+   711
+  ],
+  "src": "user"
+ },
+ {
+  "key": "usr_05_yolo_objects.png",
+  "path": "docs\\ppt_redesign\\assets\\ref\\usr_05_yolo_objects.png",
+  "desc": "YOLO 检测框：ball / tennis ball / cup 同名多目标",
+  "size": [
+   600,
+   450
+  ],
+  "src": "user"
+ },
+ {
+  "key": "ref_tts.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_tts.jpg",
+  "desc": "文本→音素→声学建模→波形生成的语音合成链路",
+  "size": [
+   1290,
+   860
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_fastapi.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_fastapi.jpg",
+  "desc": "FastAPI 自动生成的 API 文档与路由清单",
+  "size": [
+   1160,
+   860
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_dtw.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_dtw.jpg",
+  "desc": "DTW 动态时间规整对齐两条不同相位的时间序列",
+  "size": [
+   550,
+   327
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_opencv.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_opencv.jpg",
+  "desc": "OpenCV 实时视频检测框与 FPS 显示",
+  "size": [
+   964,
+   591
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_esp32.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_esp32.jpg",
+  "desc": "ESP32 开发板实物（交互盒硬件载体）",
+  "size": [
+   1147,
+   860
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_action_dataset.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_action_dataset.jpg",
+  "desc": "可组合活动动作识别数据集的多帧骨架示意",
+  "size": [
+   500,
+   369
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_vue.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_vue.jpg",
+  "desc": "Vue 管理端仪表盘与统计图表",
+  "size": [
+   688,
+   512
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_scan.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_scan.jpg",
+  "desc": "图像批量采集与处理流程界面",
+  "size": [
+   1056,
+   860
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_tracking.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_tracking.jpg",
+  "desc": "检测框与高置信度轨迹关联的多目标跟踪",
+  "size": [
+   1020,
+   986
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_skeleton_compare.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_skeleton_compare.jpg",
+  "desc": "两种姿态骨架关键点估计结果对比",
+  "size": [
+   980,
+   473
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_echarts.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_echarts.jpg",
+  "desc": "折线与柱状组合的统计图表",
+  "size": [
+   768,
+   580
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_pose.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_pose.jpg",
+  "desc": "人体照片与对应的姿态关键点骨架",
+  "size": [
+   706,
+   691
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_yolo.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_yolo.jpg",
+  "desc": "自定义目标检测：ball / tennis ball / cup 标注框",
+  "size": [
+   600,
+   450
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_architecture.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_architecture.jpg",
+  "desc": "模块化代码架构与任务调用流程",
+  "size": [
+   960,
+   720
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_hand.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_hand.jpg",
+  "desc": "MediaPipe 21 点手部关键点编号",
+  "size": [
+   850,
+   740
+  ],
+  "src": "link"
+ },
+ {
+  "key": "ref_esp32_dark.png",
+  "path": "docs\\ppt_redesign\\assets\\ref\\ref_esp32_dark.png",
+  "desc": "ESP32 开发板实物（白底换成深蓝底，适配深色版式）",
+  "size": [
+   1147,
+   860
+  ],
+  "src": "derived:ref_esp32.jpg"
+ }
+]

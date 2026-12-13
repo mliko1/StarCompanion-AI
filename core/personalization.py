@@ -25,6 +25,7 @@
    分类型参数（惯用手）用众数 + 一致率。
 """
 
+import os
 import statistics
 from collections import Counter
 
@@ -41,7 +42,9 @@ PROFILE_PARAMS = {
     },
     "amplitude_scale": {
         "kind": "numeric",
-        "default": 1.0,
+        # 儿童档默认略放宽幅度阈值（0.85），首次训练即生效；
+        # 家长/场景可用环境变量 XINGBAN_DEFAULT_AMPLITUDE_SCALE 调整（如 1.0 恢复标准）。
+        "default": 0.85,
         "lo": 0.4, "hi": 2.0,
         "desc": "动作幅度容差缩放（如只能抬到肩高 80% 的孩子取 0.8）",
     },
@@ -277,13 +280,36 @@ def effective_scale(profile, param_key, default=1.0):
     return median
 
 
+def param_default(key):
+    """个体化参数默认值，支持环境变量覆盖（便于家长/场景调整）。
+
+    例如 XINGBAN_DEFAULT_AMPLITUDE_SCALE=1.0 可恢复标准幅度判定；
+    数值型自动钳制到参数声明的 [lo, hi] 区间，非法值回退内置默认。
+    """
+    meta = PROFILE_PARAMS[key]
+    raw = os.environ.get(f"XINGBAN_DEFAULT_{key.upper()}")
+    if raw is not None and meta["kind"] == "numeric":
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return meta["default"]
+        lo, hi = meta.get("lo"), meta.get("hi")
+        if lo is not None:
+            value = max(lo, value)
+        if hi is not None:
+            value = min(hi, value)
+        return value
+    return meta["default"]
+
+
 def effective_params(profile):
     """从档案计算「有效个体化参数」字典（供训练主循环直接使用）。
 
     两类参数生效口径不同（体现「不是第一次当标准」）：
     - 分类型（preferred_hand 惯用手）：家长/老师明确确认的事实，众数即生效；
     - 数值型（幅度/时长/速度）：需积累超过 PENDING_MAX_SAMPLES 个样本才生效，
-      样本不足时回退默认值，保证「数据不足按固定标准跑、数据够了才按个人标准跑」。
+      样本不足时回退默认值（幅度默认 0.85 儿童档），
+      保证「数据不足按固定标准跑、数据够了才按个人标准跑」。
     """
     out = {}
     for key, meta in PROFILE_PARAMS.items():
@@ -292,7 +318,7 @@ def effective_params(profile):
             if ref["n"] > PENDING_MAX_SAMPLES and ref["median"] is not None:
                 out[key] = ref["median"]
             else:
-                out[key] = meta["default"]
+                out[key] = param_default(key)
         else:
             out[key] = ref["mode"] if ref["mode"] is not None else meta["default"]
     return out

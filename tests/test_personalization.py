@@ -125,6 +125,23 @@ def test_effective_params_pending():
     print("PASS: test_effective_params_pending")
 
 
+def test_child_default_amplitude_and_env():
+    """儿童档默认幅度 0.85 首次训练即生效；环境变量可覆盖（如 1.0 恢复标准）。"""
+    from core.personalization import param_default
+    p = PersonalProfile(1, "t")
+    assert abs(effective_params(p)["amplitude_scale"] - 0.85) < 1e-9
+    os.environ["XINGBAN_DEFAULT_AMPLITUDE_SCALE"] = "1.0"
+    try:
+        assert effective_params(p)["amplitude_scale"] == 1.0
+        assert param_default("amplitude_scale") == 1.0
+        os.environ["XINGBAN_DEFAULT_AMPLITUDE_SCALE"] = "99"
+        assert param_default("amplitude_scale") == 2.0   # 钳制到 hi
+    finally:
+        os.environ.pop("XINGBAN_DEFAULT_AMPLITUDE_SCALE", None)
+    assert abs(param_default("amplitude_scale") - 0.85) < 1e-9
+    print("PASS: test_child_default_amplitude_and_env")
+
+
 def test_adapt_task_params():
     """惯用手 + 时长缩放综合适配，且不修改原参数。"""
     p = PersonalProfile(1, "action_raise_right")
@@ -166,6 +183,7 @@ if __name__ == "__main__":
     test_adapt_action_for_hand()
     test_scale_threshold()
     test_effective_params_pending()
+    test_child_default_amplitude_and_env()
     test_adapt_task_params()
     test_store_and_roundtrip()
     print("personalization 模块单元测试全部通过")

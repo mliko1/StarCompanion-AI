@@ -17,9 +17,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "vision"))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from action_engine import (  # noqa: E402
-    ActionTracker, _resolve_conflicts, _scaled_val, detect_actions, load_actions,
+    ActionTracker, _resolve_conflicts, _scaled_val, detect_actions,
+    detect_actions_with_scores, explain_miss, find_action, load_actions,
 )
-from test_action_engine import SAMPLE, make_pose  # noqa: E402
+from test_action_engine import SAMPLE, LM, make_pose  # noqa: E402
 
 
 def test_angle_scale_only_relaxes_greater():
@@ -68,10 +69,37 @@ def test_protect_prevents_suppression():
     print("PASS: test_protect_prevents_suppression")
 
 
-def test_stability_requires_consecutive_frames():
-    """连续 3 帧命中才输出；中断后重新计数。"""
+def _pose_with_visibility(pose, indices, visibility):
+    return [LM(p.x, p.y, p.z, visibility if i in indices else p.visibility)
+            for i, p in enumerate(pose)]
+
+
+def test_low_visibility_weighted_not_hard_rejected():
+    """可见度 0.21（低于旧门控 0.3）不再直接拒绝，仍按几何命中；全不可见则不猜。"""
+    pose = make_pose(SAMPLE["raise_left"]["pose"])
+    needed = (11, 12, 13, 15)
+    hits, scores = detect_actions_with_scores(
+        _pose_with_visibility(pose, needed, 0.21), allowed={"raise_left"})
+    assert "raise_left" in hits, (hits, scores)
+    invisible = _pose_with_visibility(pose, needed, 0.0)
+    assert "raise_left" not in detect_actions(invisible, allowed={"raise_left"})
+    print("PASS: test_low_visibility_weighted_not_hard_rejected")
+
+
+def test_explain_miss_reports_unmet_and_visibility():
+    """未命中诊断包含未满足条件与关键点可见度，供日志量化调阈值。"""
+    diag = explain_miss(make_pose(), find_action("raise_left"))
+    assert diag and diag["action_id"] == "raise_left"
+    assert diag["unmet"], diag
+    assert diag["visibility"], diag
+    assert diag["hit_confidence"] > 0
+    print("PASS: test_explain_miss_reports_unmet_and_visibility")
+
+
+def test_stability_requires_three_frames_when_smoothing_off():
+    """关闭加权平滑时，仍要求连续 3 帧命中才输出；中断后重新计数。"""
     tracker = ActionTracker(allowed={"raise_left"}, protect={"raise_left"},
-                            stable_frames=3)
+                            stable_frames=3, smooth_threshold=1.1)
     pose = make_pose(SAMPLE["raise_left"]["pose"])
     neutral = make_pose()
     assert tracker.detect(pose, 0.00) == []
@@ -81,7 +109,22 @@ def test_stability_requires_consecutive_frames():
     assert tracker.detect(pose, 0.20) == []
     assert tracker.detect(pose, 0.25) == []
     assert tracker.detect(pose, 0.30) == ["raise_left"]
-    print("PASS: test_stability_requires_consecutive_frames")
+    print("PASS: test_stability_requires_three_frames_when_smoothing_off")
+
+
+def test_weighted_smooth_hit_confirms_two_strong_frames():
+    """加权平滑命中：单帧不出，连续两帧高置信度即可确认（stable_frames 仍为 3）。"""
+    tracker = ActionTracker(allowed={"raise_left"}, protect={"raise_left"},
+                            stable_frames=3, smooth_threshold=0.7)
+    pose = make_pose(SAMPLE["raise_left"]["pose"])
+    neutral = make_pose()
+    assert tracker.detect(pose, 0.00) == []
+    assert tracker.detect(pose, 0.05) == ["raise_left"]
+    # 中断后重置连续计数，重新从 1 帧开始
+    assert tracker.detect(neutral, 0.10) == []
+    assert tracker.detect(pose, 0.15) == []
+    assert tracker.detect(pose, 0.20) == ["raise_left"]
+    print("PASS: test_weighted_smooth_hit_confirms_two_strong_frames")
 
 
 if __name__ == "__main__":
@@ -89,5 +132,8 @@ if __name__ == "__main__":
     test_angle_scale_relaxes_stiff_raise()
     test_whitelist_blocks_similar_action()
     test_protect_prevents_suppression()
-    test_stability_requires_consecutive_frames()
+    test_low_visibility_weighted_not_hard_rejected()
+    test_explain_miss_reports_unmet_and_visibility()
+    test_stability_requires_three_frames_when_smoothing_off()
+    test_weighted_smooth_hit_confirms_two_strong_frames()
     print("action_robustness 单元测试全部通过")

@@ -2,7 +2,7 @@
 """账号密码与登录会话：PBKDF2 哈希 + 服务端会话令牌。
 
 密码不明文落库；令牌只保存在服务端内存，后端重启即全部失效，
-家长每次启动系统都需要重新登录（与桌面软件一致）。
+家长每次启动系统都需要重新登录（与常见客户端一致）。
 """
 
 import datetime
@@ -10,6 +10,8 @@ import hashlib
 import hmac
 import secrets
 import threading
+
+from sqlalchemy.exc import IntegrityError
 
 from database.db import SessionLocal
 from database import models
@@ -60,7 +62,12 @@ def register(username: str, password: str):
         if db.query(models.AppUser).filter_by(username=name).first():
             return False, "该用户名已被注册"
         db.add(models.AppUser(username=name, password_hash=hash_password(password)))
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # 并发注册同一用户名时由数据库唯一约束兜底，返回友好提示而不是 500
+            db.rollback()
+            return False, "该用户名已被注册"
         return True, "注册成功"
     finally:
         db.close()

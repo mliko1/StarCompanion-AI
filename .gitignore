@@ -13,6 +13,7 @@ data/backups/
 data/videos/
 data/voice/
 data/voice_settings.json
+data/tts_cache/
 data/xingban_demo.db
 data/xingban_demo.db-shm
 data/xingban_demo.db-wal
@@ -42,6 +43,8 @@ backup/
 # ===== 文档 / 系统垃圾（不入库）=====
 *.docx
 *.lnk
+# 竞赛交付成品为例外，需要随仓库留存
+!docs/星伴AI-课外学术科技作品竞赛-作品说明书.docx
 
 # ===== 旧版 / 冗余（已被新版替代）=====
 server/db.py
@@ -84,3 +87,19 @@ vision/raise_hand.py
 vision/clap_hands.py
 docs/phase3_implementation_report.md
 docs/phase3_test_report.md
+
+# ===== 演示文稿重建时自动生成的中间素材（由 build_deck.py / build_from_template.py 生成）=====
+docs/ppt_redesign/assets/*
+# 用户与分享链接提供的技术原理原图是输入素材，需随仓库留存以便重建
+!docs/ppt_redesign/assets/ref/
+docs/ppt_redesign/_build_tmp.pptx
+# 用户提供的模板原件与视觉校验产物（本地保留，不入库）
+docs/ppt_redesign/template/
+docs/ppt_redesign/ppt模板.zip
+docs/ppt_redesign/qa_*/
+docs/ppt_redesign/qa_final.pdf
+docs/ppt_redesign/*_grid_*.png
+_ref_qa/
+
+# ===== 从 C 盘工作区迁来的历史资料（本地保留，不入库）=====
+_归档_C盘工作区/

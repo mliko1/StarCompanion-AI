@@ -5,7 +5,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from api.auth import token_of
 from database import crud
 from database.db import SessionLocal as report_session_local
 from services import ownership, report_service
@@ -13,23 +12,12 @@ from services import ownership, report_service
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
 
-def _visible_child_ids(request: Request):
-    """当前账号可见的儿童 id；历史未归属档案同样可见。"""
-    from services import auth_service
-    from database import models
-    session = auth_service.verify_token(token_of(request))
-    user = session["username"] if session else None
-    if not user:
-        # 本路由组已由 auth_guard 鉴权；拿不到账号时一律按空集合处理。
-        return []
-    db = report_session_local()
-    try:
-        q = (db.query(models.ChildInfo.id)
-             .filter((models.ChildInfo.owner_username == user) |
-                     (models.ChildInfo.owner_username.is_(None))))
-        return [r[0] for r in q.all()]
-    finally:
-        db.close()
+def _visible_child_ids(request: Request) -> set[int]:
+    """当前账号可见的儿童 id 集合（统一复用 ownership 的公共实现）。
+
+    未登录 / 无法识别账号时返回空集合，绝不回退为「全部儿童」。
+    """
+    return ownership.visible_child_ids(request)
 
 
 def _check_child(request: Request, child_id):

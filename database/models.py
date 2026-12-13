@@ -54,12 +54,21 @@ class AppUser(Base):
 
 
 class ChildInfo(Base):
-    """匿名儿童档案（保护隐私，只存昵称与出生年份）。"""
+    """匿名儿童档案（保护隐私，只存昵称与出生年份）。
+
+    昵称只在同一个账号内唯一：不同家庭可以给自己的「宝宝」使用相同昵称，
+    账号之间互不冲突（多账号隔离）。
+    """
     __tablename__ = "child_profile"
+    __table_args__ = (
+        UniqueConstraint("owner_username", "nickname",
+                         name="uq_child_owner_nickname"),
+        Index("ix_child_owner", "owner_username"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    owner_username = Column(String(64), index=True, nullable=True)  # 归属账号；NULL=历史数据
-    nickname = Column(String(64), nullable=False, unique=True)
+    owner_username = Column(String(64), nullable=True)  # 归属账号；NULL=历史数据
+    nickname = Column(String(64), nullable=False)
     birth_year = Column(Integer)
     gender = Column(String(8))
     notes = Column(Text)

@@ -10,6 +10,8 @@
 
 import os
 import sys
+import tempfile
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "vision"))
@@ -63,9 +65,41 @@ def test_summarize():
     print("PASS: test_summarize")
 
 
+def test_family_model_refreshes_stale_export():
+    """重新校准同一物品时，新的 best.pt 必须覆盖旧的家庭模型。"""
+    from services import calibration_service as family
+
+    old_data = family.DATA_DIR
+    old_models = family.MODELS_DIR
+    tmp = tempfile.mkdtemp()
+    models_dir = os.path.join(tmp, "models")
+    best_dir = os.path.join(tmp, "custom_dataset", "runs", "my_box", "weights")
+    os.makedirs(models_dir)
+    os.makedirs(best_dir)
+    target = os.path.join(models_dir, "custom_my_box.pt")
+    best = os.path.join(best_dir, "best.pt")
+    with open(target, "wb") as f:
+        f.write(b"old")
+    with open(best, "wb") as f:
+        f.write(b"new")
+    future = time.time() + 30
+    os.utime(best, (future, future))
+    family.DATA_DIR = os.path.join(tmp, "custom_dataset")
+    family.MODELS_DIR = models_dir
+    try:
+        family._recover_exports()
+        with open(target, "rb") as f:
+            assert f.read() == b"new", "新训练的模型应覆盖旧模型"
+        print("PASS: test_family_model_refreshes_stale_export")
+    finally:
+        family.DATA_DIR = old_data
+        family.MODELS_DIR = old_models
+
+
 if __name__ == "__main__":
     test_hand_order()
     test_extract_features_raise()
     test_extract_features_clap()
     test_summarize()
+    test_family_model_refreshes_stale_export()
     print("calibration 单元测试全部通过")

@@ -12,6 +12,7 @@
 
 import argparse
 import csv
+import http.cookiejar
 import datetime
 import json
 import os
@@ -23,18 +24,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.join(ROOT, "logs", "demo_run_log.csv")
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:8000")
 TOKEN = None
+COOKIE_JAR = http.cookiejar.CookieJar()
+OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIE_JAR))
 
 
 def _ensure_token():
-    """本地自动化工具使用桌面端令牌通过鉴权。"""
+    """本地自动化工具先用演示账号登录，再复用会话 Cookie。"""
     global TOKEN
     if not TOKEN:
+        payload = json.dumps({"username": "demo", "password": "123456"}).encode("utf-8")
         r = urllib.request.Request(
-            BASE + "/api/auth/desktop-token", data=b"{}",
-            headers={"Content-Type": "application/json",
-                     "X-Desktop-Client": "1"}, method="POST")
-        with urllib.request.urlopen(r, timeout=5) as resp:
-            TOKEN = json.loads(resp.read().decode("utf-8"))["token"]
+            BASE + "/api/auth/login", data=payload,
+            headers={"Content-Type": "application/json"}, method="POST")
+        with OPENER.open(r, timeout=5) as resp:
+            resp.read()
+        TOKEN = next((c.value for c in COOKIE_JAR if c.name == "xb_token"), "")
+        if not TOKEN:
+            raise RuntimeError("演示账号登录失败，无法获取会话令牌")
     return TOKEN
 
 
