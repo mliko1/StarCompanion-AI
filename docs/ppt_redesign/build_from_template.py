@@ -201,9 +201,11 @@ def delete_shape(shape):
 
 
 def set_pic(slide, shape, img_path, keep_ratio=True, mode="crop"):
-    """原位替换图片源，保持形状层级、位置、尺寸与图形效果。"""
-    blip_fill = shape._element.blipFill
-    blip = blip_fill.blip
+    """原位替换图片源，兼容 p:pic 与带图片填充的 p:sp 矩形。"""
+    blip = shape._element.find(".//" + qn("a:blip"))
+    if blip is None:
+        raise ValueError("shape has no image fill")
+    blip_fill = blip.getparent()
     src = img_path
     if keep_ratio:
         fitter = fit_contain if mode == "contain" else crop_ratio
@@ -211,7 +213,7 @@ def set_pic(slide, shape, img_path, keep_ratio=True, mode="crop"):
                      f"_fit_{mode}_{img_path.stem}_{int(shape.width / shape.height * 100)}.png")
     part, rid = slide.part.get_or_add_image_part(str(src))
     blip.set(qn("r:embed"), rid)
-    # 移除艺术效果层（引用旧图）与裁剪，避免旧图残留或新图被裁坏
+    # 移除裁剪与艺术效果层（引用旧图），避免旧图残留或新图被裁坏
     for tag in ("a:srcRect", "a:extLst"):
         for el in list(blip_fill.findall(qn(tag))):
             blip_fill.remove(el)
@@ -219,6 +221,14 @@ def set_pic(slide, shape, img_path, keep_ratio=True, mode="crop"):
         blip.remove(el)
     for el in list(blip.findall(qn("a:alphaModFix"))):
         blip.remove(el)
+
+
+def pic_safe(shape):
+    """模板里倾斜/超出版心的装饰图框不允许放内容图，否则图片会飞出页面。"""
+    W, H = 12192000, 6858000  # 13.333 x 7.5 英寸（EMU）
+    return (not shape.rotation and shape.left >= -10000 and shape.top >= -10000
+            and shape.left + shape.width <= W + 200000
+            and shape.top + shape.height <= H + 200000)
 
 
 # ---------------------------------------------------------------- 页内容映射
@@ -279,9 +289,9 @@ TEXT = {
     },
     5: {
         18: "面向孤独症儿童家庭康复训练，用普通摄像头识别动作、姿态与人-物交互，辅助行为记录、提示依赖分析与个体化决策。",
-        20: "配图：33 点姿态与手部关键点叠加实时画面，对应感知层关键点提取。",
+        20: "配图：儿童姿态叠加、21 点手部关键点与人体骨架，对应感知层关键点提取。",
         22: "视觉识别 → 行为判定 → 记录复核 → 个体化推荐",
-        28: "右上动作确认、右下时序曲线，对应行为判定与分表存储。",
+        28: "配图为识别→判定→复核→推荐的闭环流程，对应行为判定与分表存储。",
     },
     6: {
         13: "工程规模指标", 14: "四大能力模块",
@@ -294,14 +304,14 @@ TEXT = {
         "37.1": "动作规则数", 38: "规则覆盖",
     },
     7: {
-        34: "配图：33 点骨架、DTW 时序对齐、多目标跟踪与动作序列帧示意。",
+        34: "配图：33 点骨架编号、动作序列帧、骨架估计对比、DTW 时序对齐与多目标跟踪。",
         35: "对应感知层→理解层→物品层技术链路，均可在源码核对。",
         44: "从关键点平滑到连续置信度",
         56: "姿态", 59: "手部",
-        62: "主人体", 63: "手部关联",
+        62: "33 点骨架", 63: "动作帧",
         68: "自适应平滑", 72: "肩宽归一",
         76: "连续置信度", 77: "动作跟踪",
-        78: "同帧对齐", 81: "物品跟踪", 82: "家庭模型",
+        78: "骨架估计对比", 81: "DTW 对齐", 82: "目标跟踪",
     },
     8: {
         "16.5": "采集个人数据", "17.5": "家长人工复核", "18.5": "阈值逐步收敛",
@@ -320,7 +330,7 @@ TEXT = {
     },
     10: {2: "实践验证与创新优势"},
     11: {
-        14: "系统界面与技术栈配图：Vue 管理端、实时检测、FastAPI 接口与 ESP32 交互盒。",
+        14: "系统界面配图：首页仪表盘、训练操作、Vue 管理端、实时检测、专业报告；下方为 ESP32 交互盒实物。",
         "15.0": "首页仪表盘", "16.0": "训练操作",
         "17.0": "Vue 管理端", "18.0": "实时检测画面",
         "19.0": "专业报告",
@@ -330,7 +340,7 @@ TEXT = {
         18: "把物品放进绿色引导框缓慢转动。",
         19: "自动采集并生成 YOLO 标注", 20: "早停自动训练到收敛",
         21: "导出家庭专属模型",
-        41: "配图：家庭校准后的同名物品检测框，训练完成自动纳入目标候选。",
+        41: "配图：同名物品检测框、阈值收敛、训练界面与家庭校准流程；训练完成自动纳入目标候选。",
         42: "重新校准覆盖旧模型", 43: "训练页自动同步候选",
         44: "基础模型与家庭模型合并",
         33: "场景：家庭", 34: "校准入口",
@@ -350,7 +360,7 @@ TEXT = {
     14: {
         16: "家庭物品个体化", 17: "自动采集 + YOLO 微调 + 多模型合并。",
         18: "个体化行为分析", 19: "按儿童建立参考范围，动态缩放阈值。",
-        20: "全流程可追溯", 21: "AI 与人工分表存储，评估闭环防退化。",
+        20: "全流程可追溯", 21: "AI 与人工分表存储，评估闭环防退化；配图为系统功能十宫格。",
     },
     15: {
         6: "计算机视觉\n姿态分析", 7: "家庭场景\n可追溯记录",
@@ -367,19 +377,20 @@ TEXT = {
 }
 
 # 图片替换：页 -> {形状路径: 素材键}；'viz:' 为科技可视化成果图，其余为真实界面截图
+# 只使用不旋转、不越界的内容图框，且每张图与该页文字主题对应
 PICS = {
-    # 技术方案相关页：技术原理配图与自绘可视化交替，全部配简要图片说明
-    4: {23: "ref:ref_opencv.jpg"},
-    5: {15: "ref:usr_01_pose_child.jpg", 16: "dashboard",
+    # 系统架构四模块：本地运行 / 姿态感知 / 任务理解 / 报告闭环
+    4: {24: "viz:network", 25: "viz:pose", 26: "viz:fsm", 27: "viz:report"},
+    5: {15: "ref:usr_01_pose_child.jpg", 16: "viz:flow",
         17: "ref:ref_hand.jpg", 25: "ref:ref_pose.jpg"},
-    7: {46: "ref:usr_04_skeleton33.png", 47: "ref:ref_dtw.jpg",
-        48: "ref:ref_tracking.jpg", 49: "ref:usr_03_action_frames.jpg",
-        52: "ref:ref_action_dataset.jpg"},
-    8: {25: "ref:ref_echarts.jpg", 26: "viz:schema", 27: "viz:report"},
+    7: {46: "ref:usr_04_skeleton33.png", 47: "ref:ref_tracking.jpg",
+        48: "ref:ref_dtw.jpg", 49: "ref:usr_03_action_frames.jpg",
+        52: "ref:ref_skeleton_compare.jpg"},
+    # 第 8 页三个小图框带 180° 旋转，保留模板原图不放内容图
     11: {"20.0": "dashboard", "21.0": "training", "22.0": "ref:ref_vue.jpg",
-         "23.0": "ref:ref_opencv.jpg", "24.0": "report", 26: "viz:flow",
-         27: "ref:ref_fastapi.jpg", 28: "ref:ref_esp32_dark.png"},
-    12: {27: "ref:usr_05_yolo_objects.png", 28: "training", 29: "viz:metrics",
+         "23.0": "ref:ref_opencv.jpg", "24.0": "report",
+         28: "ref:ref_esp32_dark.png"},
+    12: {27: "ref:usr_05_yolo_objects.png", 28: "training", 29: "viz:calibration",
          30: "viz:threshold", 31: "viz:flow"},
     14: {13: "ref:usr_02_scenes.jpg"},
 }
@@ -536,12 +547,16 @@ def build():
         set_text(get_shape(slide, ti), title)
         set_text(get_shape(slide, si), "星伴AI")
 
-    # 2) 图片替换
+    # 2) 图片替换：只放不旋转、不越界的内容图框，装饰性倾斜图保留模板原图
     for page, mapping in PICS.items():
         slide = slides[page - 1]
         for path, key in mapping.items():
             try:
-                set_pic(slide, get_shape(slide, path), asset(key),
+                shape = get_shape(slide, path)
+                if not pic_safe(shape):
+                    print(f"[skip] pic s{page} {path}: rotated/overflow frame")
+                    continue
+                set_pic(slide, shape, asset(key),
                         mode="contain" if str(key).startswith(("viz:", "ref:")) else "crop")
             except (IndexError, AttributeError, ValueError) as e:
                 print(f"[warn] pic s{page} {path}: {e}")
