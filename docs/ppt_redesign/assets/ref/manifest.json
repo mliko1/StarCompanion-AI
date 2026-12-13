@@ -208,5 +208,15 @@
    860
   ],
   "src": "derived:ref_esp32.jpg"
+ },
+ {
+  "key": "team_meeting.jpg",
+  "path": "docs\\ppt_redesign\\assets\\ref\\team_meeting.jpg",
+  "desc": "团队线上会议截图：项目标题共享画面与四位成员头像、姓名（用于第 15 页团队成员）",
+  "size": [
+   1080,
+   1080
+  ],
+  "src": "user"
  }
 ]

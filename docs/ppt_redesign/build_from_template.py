@@ -467,7 +467,7 @@ def place(shape, left, top, width, height):
 
 
 def setup_member(slide, title, viz_name):
-    """成员介绍预留页：清空名单区，保留模板版式与页眉，名单待用户提供。"""
+    """成员介绍页：清空名单区文字框，保留模板版式与页眉；主图由 viz 提供。"""
     blank_texts(slide)
     # 移除模板弧线光带与节点装饰，避免遮挡预留成员卡片
     for i in sorted([14, 15] + list(range(22, 35)), reverse=True):

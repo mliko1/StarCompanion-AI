@@ -389,22 +389,32 @@ def viz_timeline():
     save(im, "viz_timeline.png")
 
 
-# ---------------------------------------------------------------- 13 成员预留卡
+# ---------------------------------------------------------------- 13 成员页：会议照片 + 名单
+# 姓名与角色均照抄用户提供的团队线上会议截图，不推断专业与分工
+TEAM_PHOTO = ROOT / "assets" / "ref" / "team_meeting.jpg"
+TEAM_MEMBERS = [("刘思妙", "团队负责人"), ("阮靖茹", "团队成员"),
+                ("刘艳", "团队成员"), ("王梓钦", "团队成员")]
+
+
 def viz_member_slot():
-    w, h = 1200, 1200
-    im, d = base(w, h, "团队成员", "名单待补 · 预留版式")
-    for i in range(4):
-        r, c = divmod(i, 2)
-        x, y = 90 + c * 540, 220 + r * 430
-        d.rounded_rectangle((x, y, x + 480, y + 360), radius=14,
-                            fill=(12, 36, 66), outline=CYAN if i % 2 == 0 else BLUE, width=2)
-        d.rounded_rectangle((x + 30, y + 30, x + 190, y + 250), radius=10,
-                            fill=(20, 55, 95), outline=(45, 105, 165), width=1)
-        d.text((x + 65, y + 115), "照片", font=font(24), fill=DIM)
-        d.text((x + 220, y + 45), f"成员 {i+1:02d}", font=font(26, True), fill=GOLD)
-        d.line((x + 220, y + 95, x + 450, y + 95), fill=(45, 105, 165), width=2)
-        for j, lab in enumerate(("姓名 / 专业", "研究方向", "项目职责")):
-            d.text((x + 220, y + 120 + j * 62), lab, font=font(20), fill=(120, 160, 200))
+    w, h = 1400, 1100
+    im, d = base(w, h, None, "线上会议截图 · 分工与专业信息待补")
+    photo = Image.open(TEAM_PHOTO).convert("RGB").crop((105, 27, 1035, 825))
+    pw = 890
+    ph = round(photo.height * pw / photo.width)
+    px, py = 60, 155
+    im.paste(photo.resize((pw, ph), Image.LANCZOS), (px, py))
+    d.rectangle((px, py, px + pw, py + ph), outline=(45, 105, 165), width=3)
+    for i, (name, role) in enumerate(TEAM_MEMBERS):
+        x0, x1, y0 = 985, 1340, 175 + i * 195
+        y1 = y0 + 165
+        accent = GOLD if i == 0 else CYAN
+        d.rounded_rectangle((x0, y0, x1, y1), radius=12,
+                            fill=(13, 40, 72), outline=accent, width=2)
+        d.rectangle((x0, y0, x0 + 6, y1), fill=accent)
+        d.text((x0 + 26, y0 + 30), name, font=font(42, True), fill=WHITE)
+        d.text((x0 + 26, y0 + 100), role, font=font(24), fill=accent)
+    d.text((60, 950), "腾讯会议 · 项目版本对齐", font=font(24), fill=DIM)
     save(im, "viz_member_slot.png")
 
 
