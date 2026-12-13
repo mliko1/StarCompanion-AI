@@ -94,7 +94,12 @@ def health():
 def system_status(request: Request):
     from services.training_service import training
     # 训练状态里含儿童档案、识别结果等敏感字段；越权统一 404 脱敏。
-    ownership.ensure_session_owned(request, training.session_id)
+    try:
+        ownership.ensure_session_owned(request, training.session_id)
+    except HTTPException:
+        # 训练引擎是全局单例：他人会话对当前账号不可见，只回报状态机状态，
+        # 否则其他账号打开首页会整页加载失败（与 /api/training/status 一致）。
+        return {"service": "星伴AI", "training": {"state": training.state}}
     return {"service": "星伴AI", "training": training.status()}
 
 

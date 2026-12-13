@@ -102,21 +102,21 @@ def main():
     check("未登录可见集合为空", ownership.visible_child_ids(req_anon) == set(),
           str(ownership.visible_child_ids(req_anon)))
 
-    db_b = dashboard_stats(None, child_ids=allowed_b)
+    db_b = dashboard_stats(None, allowed_child_ids=allowed_b)
     check("B仪表盘只聚合可见儿童（2 条）", db_b["total"] == 2, str(db_b["total"]))
     check("B仪表盘不含A的会话",
           db_b["total"] == 2 and db_b["completed"] == 2,
           f"total={db_b['total']} completed={db_b['completed']}")
     check("B历史报告不含A的报告",
-          {r["child_id"] for r in list_saved(None, child_ids=allowed_b)}
+          {r["child_id"] for r in list_saved(None, allowed_child_ids=allowed_b)}
           == {bob_id, hist_id},
-          str([r["child_id"] for r in list_saved(None, child_ids=allowed_b)]))
+          str([r["child_id"] for r in list_saved(None, allowed_child_ids=allowed_b)]))
 
     check("未登录仪表盘为空",
-          dashboard_stats(None, child_ids=set())["total"] == 0)
-    check("未登录历史报告为空", list_saved(None, child_ids=set()) == [])
+          dashboard_stats(None, allowed_child_ids=set())["total"] == 0)
+    check("未登录历史报告为空", list_saved(None, allowed_child_ids=set()) == [])
 
-    plan_b = build_plan(None, child_ids=allowed_b)
+    plan_b = build_plan(None, allowed_child_ids=allowed_b)
     leaked = [p for p in plan_b["plan"] if p["task_id"] == alice_task_id
               and p.get("tries", 0) > 0]
     check("B推荐方案未吃到A的练习记录", not leaked, str(leaked))
